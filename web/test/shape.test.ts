@@ -118,3 +118,21 @@ test("a drawn L finds Ls turned any way with any rotation, says by how much, and
   assert.ok((j?.score ?? 0) < Math.min(q!.score, o!.score) - 0.1, `the mirrored L scores ${j?.score}`);
   assert.deepEqual(new Set(any.state.hits.slice(0, 2)), new Set([q, o]), "the two Ls are the two best");
 });
+
+test("a drawing whose strokes run to the pad's edge is still its shape; a blank one is an error, not a search", async () => {
+  const aitch: Shape = (u, v) => Math.abs(u) < 1 && Math.abs(v) < 1 && (Math.abs(u) > 0.45 || Math.abs(v) < 0.25);
+  const src = source("aitches", [{ s: aitch, x: 420, y: 430, r: 18 }, { s: ring, x: 700, y: 700, r: 18 }]);
+  const emb = new Embedder(() => "none");
+  emb.use("shape");
+  // white on black, the two stems from the top edge to the bottom edge
+  const sketch = { data: Float32Array.from({ length: 64 * 64 }, (_, k) => { const x = k % 64, y = Math.floor(k / 64); return (x >= 10 && x < 22) || (x >= 42 && x < 54) || (x >= 10 && x < 54 && y >= 26 && y < 38) ? 255 : 10; }), size: 64, channels: 1 };
+  const opt = { working: 0, patch: 64, region: [[0, 0, 0], [1, 1024, 1024]] as [Vec3, Vec3], topN: 10 };
+  const s = new Search(src, emb, NOWHERE, { ...opt, sketch });
+  await s.start();
+  assert.equal(s.state.phase, "done");
+  const top = s.state.hits[0];
+  assert.ok(top.score > 0.55 && Math.abs(top.center[2] - 420) <= 32 && Math.abs(top.center[1] - 430) <= 32, `the H is the best hit: ${top.center} ${top.score}`);
+  const none = new Search(src, emb, NOWHERE, { ...opt, sketch: { data: new Float32Array(64 * 64).fill(30), size: 64, channels: 1 } });
+  await none.start();
+  assert.equal(none.state.phase, "error");
+});
