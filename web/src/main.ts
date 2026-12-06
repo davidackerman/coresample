@@ -5,6 +5,7 @@ import { Embedder, MODELS, TEXT_MODEL, type Focus } from "./embedder.ts";
 import { scanInWorkers } from "./scanpool.ts";
 import { DETAIL, NOWHERE, Search, coarseLevelFor, type MatchOptions, type Method, type Spread, type State, type TextQuery } from "./search.ts";
 import type { Patch, TokenGrid } from "./embedder.ts";
+import { SHAPE_TURN } from "./shape.ts";
 import { SketchPad, tonesOf, type Tone } from "./sketchpad.ts";
 import { BrushPad } from "./brushpad.ts";
 import { BRUSH } from "./embedder.ts";
@@ -158,6 +159,7 @@ async function warmUp() {
 let loadNote = "";
 /** The model chip: its speed (patches through the model per second of its own time). */
 function showRate(rate: number, how: string) {
+  if (emb.spec.feature) { setModel("gpu", `${emb.spec.name} \u00b7 no model: ${rate.toFixed(0)} boxes/s`, "Boxes are compared by the outline of the main shape in them, filled in: no model, nothing to download."); return; }
   const gpu = emb.provider === "webgpu";
   const detail = `${emb.spec.name}, ${emb.input} px input, ${rate.toFixed(0)} patches/s (${how}), ${loadNote}.`;
   setModel(gpu ? "gpu" : "cpu", `${emb.spec.name} \u00b7 ${gpu ? "GPU" : "CPU, slow"}: ${rate.toFixed(0)} patches/s`,
@@ -639,6 +641,10 @@ async function setSource(s: Source, v: Preset["view"], p: Preset | null, current
   $("dsname").textContent = p ? p.label : s.name;
   const [z0, y0, x0] = s.levels[0].shape;
   $("dssize").textContent = `${short(s.dims === 3 ? x0 * y0 * z0 : x0 * y0)}${s.dims === 3 ? "vox" : "px"}`;
+  // "Shape only" cuts shapes out of flat images: not offered in a volume (back to the default there)
+  const det = $<HTMLSelectElement>("detail"), shapeOpt = det.querySelector<HTMLOptionElement>('option[value="shape"]');
+  if (shapeOpt) shapeOpt.disabled = s.dims === 3;
+  if (s.dims === 3 && emb.spec.feature) { det.value = MODELS[0].id; det.dispatchEvent(new Event("change")); }
   const zb = $("zbar");
   zb.style.display = s.dims === 3 && !ngv ? "flex" : "none";
   if (s.dims === 3) { zIn.max = String(s.levels[0].shape[0] - 1); zIn.value = String(view.z); $("zval").textContent = zIn.value; }
@@ -1194,6 +1200,11 @@ function panel(st: State) {
     el.querySelector(".cap b")!.textContent = `#${rank + 1}`;
     el.querySelector(".cap span")!.textContent = h.score.toFixed(3);
     el.querySelector(".z")!.textContent = [d.text, src?.dims === 3 ? `z ${num(h.center[0] * 2 ** st.working)}` : ""].filter(Boolean).join(", ");
+    // by shape, at any rotation: each hit shown the way the query is (turned back by the angle it
+    // matched at, shrunk so its corners stay in the cell), the angle under it
+    const v = specNow().feature ? s.explain(h.index)?.variant ?? "id" : "id", turn = v[0] === "t" ? Number(v.slice(1)) : 0, r = (turn * Math.PI) / 180;
+    el.querySelector("canvas")!.style.transform = turn ? `rotate(${-turn}deg) scale(${(1 / (Math.abs(Math.cos(r)) + Math.abs(Math.sin(r)))).toFixed(3)})` : "";
+    if (turn) el.querySelector(".z")!.textContent = [`turned ${turn}°`, el.querySelector(".z")!.textContent].filter(Boolean).join(", ");
     if (whyOn) el.querySelector(".why")!.textContent = whyText(s, h.index);
   });
   hitEls = shown.map(({ h }) => hitTiles.get(h.index)!);
@@ -1239,7 +1250,7 @@ function whyText(s: Search, i: number): string {
   const bits = [e.parts.map((p) => `${name[p.name]} ${p.value.toFixed(2)}`).join(" · ")];
   if (e.variant !== "id") {
     const swapped = e.variant[0] === "i", v = swapped ? e.variant.slice(1) : e.variant;
-    if (v !== "id") bits.push(VARIANT[v] ?? `turned (${v.slice(1)})`);
+    if (v !== "id") bits.push(VARIANT[v] ?? (v[0] === "t" ? `turned ${v.slice(1)}° clockwise from your shape, shown upright` : `turned (${v.slice(1)})`));
     if (swapped) bits.push("light and dark swapped");
   }
   if (e.example >= 0) bits.push(`closest: example ${e.example + 1}`);
@@ -1258,6 +1269,7 @@ function showWhyHelp() {
   $("whytext").innerHTML = `<b>${modelName()}</b>: cosine similarity to the query (1 = the same), `
     + (m?.adapt ? "after removing what every patch here shares (adapt to data), " : "")
     + (tok ? "of the window's average token. "
+       : specNow().feature ? "of the outline of the main shape in the box, filled in and scaled to fit: colour, texture, size in the box and which side is bright do not count. A box with no shape standing clear of its edges scores 0. "
        : specNow().clip ? `of its one summary of the box (the one its words are matched to${search.opt.text ? ": words and pictures score lower than two pictures do, so compare the hits with each other" : ""}). `
        : m?.focus === "brush" ? "of <b>marked</b>: the mean of the pieces you marked as mattering, at the same places in the box. "
        : `the mean of <b>look</b> (its summary of the box) and <b>${m?.focus === "center" ? "centre" : "parts"}</b> `
@@ -1767,9 +1779,34 @@ $("detail").addEventListener("change", async () => {
   const det = $<HTMLSelectElement>("detail");
   emb.use(det.value);
   $<HTMLInputElement>("adapt").checked = !!emb.spec.adapt;  // PE-Core-T: see MODELS
+  shapeUi();
   offerAgain();
   await warmUp();
 });
+
+// "Shape only": what the allow switches mean for it. A shape is the same shape at any size, in
+// any tone and bright or dark, so those switches (and the grain of "look like the data") have
+// nothing to add and are greyed out; "any rotation" is the shape turned in 15 degree steps, never
+// mirrored, and is turned on (which way up a lake lies is chance), then put back as it was.
+const SHAPE_OFF = ["scl", "inv", "adapt", "padscl", "padinv", "padtex"], ROT_TITLE = new Map<string, string>();
+let rotBefore: boolean | null = null;
+function shapeUi() {
+  const shape = !!emb.spec.feature, rot = $<HTMLInputElement>("rot");
+  for (const id of SHAPE_OFF) {
+    const el = $<HTMLInputElement>(id);
+    el.disabled = shape;
+    el.parentElement!.style.opacity = shape ? "0.45" : "";
+  }
+  for (const id of ["rot", "padrot"]) {
+    const lab = $(id).parentElement!;
+    if (!ROT_TITLE.has(id)) ROT_TITLE.set(id, lab.title);
+    lab.title = shape ? `Also match the shape turned any way, in steps of ${SHAPE_TURN}\u00b0 (never mirrored: a mirrored L is another shape). Each hit says how far it is turned and is shown the way up you drew it` : ROT_TITLE.get(id)!;
+  }
+  const want = shape ? true : rotBefore;
+  if (shape && rotBefore === null) rotBefore = rot.checked;
+  if (!shape) rotBefore = null;
+  if (want !== null && rot.checked !== want) { rot.checked = want; rot.dispatchEvent(new Event("change")); }
+}
 
 // the marks' undo
 $("undomark").addEventListener("click", () => { boxesNow = true; search?.unmark(); });
@@ -1900,7 +1937,7 @@ $("padblank").addEventListener("click", () => pad.blank());
 $("padview").addEventListener("click", async () => { if (padAt && pad.P === padAt.P) { const v = await viewPixels(padAt.W, padAt.P); pad.load(v.data, v.channels); } });
 $("padgo").addEventListener("click", () => {
   if (!src || !padAt) return;
-  const sk = pad.patch(src.channels, $<HTMLInputElement>("padtex").checked);
+  const sk = pad.patch(src.channels, $<HTMLInputElement>("padtex").checked && !specNow().feature);  // (by shape alone: the strokes as drawn, grain would break them up)
   $("pad").hidden = true;
   countEvent(`draw/${countAs || "unknown"}`);
   brushW = null;
@@ -1930,6 +1967,7 @@ $("textform").addEventListener("submit", async (ev) => {
       emb.use(TEXT_MODEL.id);
       $<HTMLSelectElement>("detail").value = TEXT_MODEL.id;
       $<HTMLInputElement>("adapt").checked = false;
+      shapeUi();
     }
     const e = await emb.embedText(text, mergesText);
     if (switched || modelNote) await warmUp();  // (the chip's note, left by the text side's download, ends with it)

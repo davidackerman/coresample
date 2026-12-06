@@ -8,7 +8,10 @@
 // leaves its score in a compact list for the similarity heat map.
 import { GRID, PART, similarity, single, type Embedder, type Focus, type ModelSpec, type Patch, type TokenGrid } from "./embedder.ts";
 import { scan as scanSync, type Dims, type ScanInput, type ScanNorm } from "./scan.ts";
+import { SHAPE_N, SHAPE_TURN, dullness, shapeFeature, silhouette, tileShapes } from "./shape.ts";
 import { fillMissing, informative, luminance, missingFraction, type Region, type Source, type Vec3 } from "./sources.ts";
+
+const BLOCK = 4;  // shape search everywhere: tiles to a block, each way
 
 export interface Hit { center: Vec3; score: number; index: number }
 
@@ -29,7 +32,7 @@ interface Mark { id: number; e: Float32Array }
 export interface Explain {
   score: number;
   parts: { name: "look" | "parts" | "centre" | "brushed" | "tokens"; value: number }[];
-  variant: string;   // "id", a rotation "r1".."r7", "i" + one of those (light and dark swapped), a scale "s-1"/"s+1"
+  variant: string;   // "id", a rotation "r1".."r7" (a shape: "t" + degrees clockwise), "i" + one of those (light and dark swapped), a scale "s-1"/"s+1"
   example: number;   // with "match any": the example (0-based) that matched best, else -1
   feedback: number;  // what the good/bad marks added to the score
   adapted: boolean;  // compared after removing the candidates' mean ("adapt to data")
@@ -214,7 +217,7 @@ export class Search {
   private embedded = 0;              // patches embedded so far (kept or not)
   private order: Vec3[] = [];       // tiles (working-level tile indices) in read order
   private orderS: number[] = [];    // their cheap scores (the part not taken yet stays sorted by them)
-  private queue: { c: Vec3; pri: number; patch: Patch; tile?: number }[] = [];
+  private queue: { c: Vec3; pri: number; patch: Patch; tile?: number; e?: Float32Array }[] = [];  // (e: already described, a shape cut from its tile)
   skipped = 0;  // patches not embedded: no data or blank
   private scans: { score: Float32Array | null; dims: Dims; clo: Vec3; f: number; w: Dims; lo: Vec3; hi: Vec3 }[] = [];
   private tileS = new Map<number, number>();  // each ranked tile's cheap score (its best window)
@@ -320,6 +323,19 @@ export class Search {
    * size filled with its median. */
   private sketchBase(): Patch {
     const sk = this.opt.sketch!, P = sk.size, C = sk.channels;
+    if (this.spec.feature) {  // by shape alone: the strokes at full contrast, however faint the pen was on this data
+      let lo = Infinity, hi = -Infinity;
+      for (const v of sk.data) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (!(hi - lo > 1)) return sk;
+      // (softened first by a pixel each way: "look like the data" adds the data's grain, which at full contrast would break the strokes up)
+      const d = new Float32Array(sk.data.length);
+      for (let y = 0; y < P; y++) for (let x = 0; x < P; x++) for (let c = 0; c < C; c++) {
+        let t = 0, n = 0;
+        for (let v = Math.max(0, y - 1); v <= Math.min(P - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(P - 1, x + 1); u++) { t += sk.data[(v * P + u) * C + c]; n++; }
+        d[(y * P + x) * C + c] = ((t / n - lo) * 255) / (hi - lo);
+      }
+      return { data: d, size: P, channels: C };
+    }
     if (!this.tokenMode) return sk;
     const S = 2 * P, med = median(sk.data), d = new Float32Array(S * S * C).fill(med);
     for (let y = 0; y < P; y++) d.set(sk.data.subarray(y * P * C, (y + 1) * P * C), ((y + P / 2) * S + P / 2) * C);
@@ -356,10 +372,28 @@ export class Search {
         pix = q.bytes[0];
       }
       this.live();
-      this.examples = [{ c: sk ? NOWHERE : this.query, vars: await this.queryVariants(await this.queryBase(sk ? NOWHERE : this.query), this.query), pix, rough: null }];
+      const base = await this.queryBase(sk ? NOWHERE : this.query);
+      if (this.spec.feature) {  // by shape alone: the query is shown as the shape that was made of it, white on black (nothing: no shape was found in it)
+        const m = silhouette(base), C = base.channels;
+        pix = new Uint8Array(P * P * C);
+        if (m) for (let y = 0; y < P; y++) for (let x = 0; x < P; x++)
+          if (m[Math.floor((y * SHAPE_N) / P) * SHAPE_N + Math.floor((x * SHAPE_N) / P)]) pix.fill(255, (y * P + x) * C, (y * P + x + 1) * C);
+      }
+      this.examples = [{ c: sk ? NOWHERE : this.query, vars: await this.queryVariants(base, this.query), pix, rough: null }];
       this.live();
       this.combine();
       this.qvars = this.q0vars.map((v) => Float32Array.from(v));
+      if (this.spec.feature) {
+        // by shape alone: the quick pass scores tone and texture, which a shape has none of (a
+        // drawing sent it to the flattest tiles first): the tiles from the middle outward
+        const all = !d3 && (await this.everywhere());
+        if (all) ({ tiles: this.order, scores: this.orderS } = all);
+        else ({ tiles: this.order, scores: this.orderS } = this.unscanned(this.region));
+        this.setReady();
+        this.emit({ phase: "read", tilesTotal: this.order.length, tilesBudget: this.order.length, message: all ? "reading tiles all over the data, in no order (flat areas last)" : "reading tiles, from the middle outward" });
+        await this.resume();
+        return;
+      }
       // 1. the cheap scan's query: its window at the coarse level
       const C = this.chooseCoarse(), f = 2 ** (C - W);
       const sw = Math.max(2, Math.round(P / f));
@@ -437,6 +471,51 @@ export class Search {
     return { tiles: out.map((o) => o.t), scores: out.map((o) => o.s) };
   }
 
+  /** By shape alone (2-D): every tile of the whole level, in no order, so the hits come from all
+   * over the data from the first second and get better the longer it runs (a rare shape is
+   * nowhere near the view). Tiles that are flat at a level where a tile is about a pixel (open
+   * sea, bare sky) go last. Null when the level has too many tiles to list (zoom out). */
+  private block = 0;  // everywhere(): tiles are read as blocks of this many each way (0: one by one, with a margin)
+  private async everywhere(): Promise<{ tiles: Vec3[]; scores: number[] } | null> {
+    const W = this.opt.working, L = this.src.levels[W], ch = L.chunk, ny = Math.ceil(L.shape[1] / ch[1]), nx = Math.ceil(L.shape[2] / ch[2]);
+    if (!this.opt.expand || ny * nx > 4e6) return null;  // (a search kept to its region stays there)
+    // the level where a tile is nearest one pixel, whole
+    let C = W;
+    while (C + 1 < this.src.levels.length && 2 ** (C + 1 - W) <= Math.min(ch[1], ch[2])) C++;
+    const f = 2 ** (C - W), S = this.src.levels[C].shape;
+    let lum: Float32Array | null = null;
+    if (C > W && S[1] * S[2] <= 2 ** 22) {
+      try {
+        const r = await this.src.read(C, [0, 0, 0], [1, S[1], S[2]]), n = S[1] * S[2], c = r.channels;
+        lum = new Float32Array(n);
+        for (let i = 0; i < n; i++) lum[i] = c >= 3 ? 0.299 * r.data[i * c] + 0.587 * r.data[i * c + 1] + 0.114 * r.data[i * c + 2] : r.data[i * c];
+      } catch { lum = null; }
+    }
+    // read as blocks of BLOCK x BLOCK tiles (each listed by its first tile), whole and with nothing
+    // around them: scattered tiles share no neighbours, so a margin would be eight more downloads
+    // for each; a block loses only the shapes across its own border (about one in ten)
+    const B = (this.block = BLOCK), out: { t: Vec3; s: number }[] = [];
+    for (let y = 0; y < ny; y += B) for (let x = 0; x < nx; x += B) {
+      const t: Vec3 = [0, y, x], k = tileKey(t);
+      if (this.allTiles.has(k)) continue;
+      let busy = 1;
+      if (lum) {  // the block's pixels at level C with one around them: flat when they hardly differ
+        const y0 = Math.max(0, Math.floor((y * ch[1]) / f) - 1), y1 = Math.min(S[1], Math.ceil(((y + B) * ch[1]) / f) + 1), x0 = Math.max(0, Math.floor((x * ch[2]) / f) - 1), x1 = Math.min(S[2], Math.ceil(((x + B) * ch[2]) / f) + 1);
+        let lo = Infinity, hi = -Infinity;
+        for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) { const q = lum[v * S[2] + u]; if (q < lo) lo = q; if (q > hi) hi = q; }
+        busy = hi - lo > 6 ? 1 : 0;
+      }
+      const h = Math.imul(k ^ (k >>> 15), 0x2c1b3c6d), s = busy + ((Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0) / 2 ** 32);
+      this.allTiles.add(k);
+      this.tileS.set(k, s);
+      out.push({ t, s });
+    }
+    out.sort((a, b) => b.s - a.s);
+    this.scans.push({ score: null, dims: [0, 0, 0], clo: [0, 0, 0], f: 1, w: [1, 1, 1], lo: [0, 0, 0], hi: [L.shape[0], L.shape[1], L.shape[2]] });
+    this.emit({ scanned: 1 });
+    return { tiles: out.map((o) => o.t), scores: out.map((o) => o.s) };
+  }
+
   /** Chunks of coarse level C (with the scan's margin) under an area of the working level. */
   private chunksIn(C: number, [rlo, rhi]: [Vec3, Vec3]): number {
     const { f, m } = this.qscan!, L = this.src.levels[C], d3 = this.src.dims === 3;
@@ -450,7 +529,7 @@ export class Search {
   /** The cheap scan of one area (working-level voxels [lo, hi)) at the coarse level, and the
    * working level's tiles in it not ranked before, ranked by their best window. */
   private async scanRegion([rlo, rhi]: [Vec3, Vec3]): Promise<{ tiles: Vec3[]; scores: number[] }> {
-    if (this.opt.text) return this.unscanned([rlo, rhi]);
+    if (this.opt.text || this.spec.feature) return this.unscanned([rlo, rhi]);
     const q = this.qscan!, { C, f, w, m } = q, d3 = this.src.dims === 3, W = this.opt.working;
     const clo: Vec3 = [d3 ? Math.floor(rlo[0] / f) : 0, Math.floor(rlo[1] / f), Math.floor(rlo[2] / f)];
     const chi: Vec3 = [d3 ? Math.ceil(rhi[0] / f) : 1, Math.ceil(rhi[1] / f), Math.ceil(rhi[2] / f)];
@@ -590,10 +669,55 @@ export class Search {
     return sc.score[(idx[0] * sc.dims[1] + idx[1]) * sc.dims[2] + idx[2]];
   }
 
+  /** By shape alone: read a tile with half a box around it (or, everywhere(), a whole block of
+   * tiles), cut every shape out of it whole (tileShapes: a third of a box to nine tenths across;
+   * smaller ones are too few pixels to be a letter), and queue a box centred on each whose middle
+   * is in the tile (so a shape across a border is found once, by one tile). */
+  private async shapeTile(t: Vec3) {
+    const P = this.opt.patch, h = P / 2, W = this.opt.working, ch = this.src.levels[W].chunk, [llo, lhi] = this.limits;
+    const B = this.block || 1, m = this.block ? 0 : h;  // (a block: whole, nothing around it)
+    const lo = [t[1] * ch[1], t[2] * ch[2]], hi = [lo[0] + B * ch[1], lo[1] + B * ch[2]], z = Math.max(llo[0], Math.min(lhi[0] - 1, t[0] * ch[0]));
+    const y0 = Math.max(llo[1], lo[0] - m), y1 = Math.min(lhi[1], hi[0] + m), x0 = Math.max(llo[2], lo[1] - m), x1 = Math.min(lhi[2], hi[1] + m);
+    if (y1 - y0 < P || x1 - x0 < P) return;
+    let r: Region;
+    try { r = await this.src.read(W, [z, y0, x0], [z + 1, y1, x1]); } catch { return; }  // a tile that fails is skipped
+    const w = x1 - x0, C = r.channels;
+    if (!informative(r.data)) { this.skipped++; return; }
+    // a block is cut up a tile at a time, each with half a box around it: a tone that splits one
+    // tile's shapes from their surroundings is seldom the one for the tile sixteen along
+    const found: { x: number; y: number; side: number; e: Float32Array }[] = [];
+    if (!this.block) found.push(...tileShapes(r.data, w, y1 - y0, C, P / 3, 0.9 * P));
+    else for (let ty = 0; ty < y1 - y0; ty += ch[1]) for (let tx = 0; tx < w; tx += ch[2]) {
+      const ya = Math.max(0, ty - h), yb = Math.min(y1 - y0, ty + ch[1] + h), xa = Math.max(0, tx - h), xb = Math.min(w, tx + ch[2] + h), ww = xb - xa;
+      if (yb - ya < P || ww < P) continue;
+      const d = new Float32Array(ww * (yb - ya) * C);
+      for (let y = ya; y < yb; y++) d.set(r.data.subarray((y * w + xa) * C, (y * w + xb) * C), (y - ya) * ww * C);
+      for (const b of tileShapes(d, ww, yb - ya, C, P / 3, 0.9 * P)) {
+        const x = xa + b.x, y = ya + b.y;
+        if (y >= ty && y < ty + ch[1] && x >= tx && x < tx + ch[2]) found.push({ x, y, side: b.side, e: b.e });
+      }
+    }
+    for (const b of found) {
+      const gy = y0 + b.y, gx = x0 + b.x;
+      if (gy < lo[0] || gy >= hi[0] || gx < lo[1] || gx >= hi[1]) continue;  // its middle is in a neighbour: that tile's
+      // the box around it, kept inside what was read
+      const cy = Math.max(y0 + h, Math.min(y1 - h, Math.round(gy))), cx = Math.max(x0 + h, Math.min(x1 - h, Math.round(gx))), c: Vec3 = [z, cy, cx];
+      // its picture: the shape with a quarter of its size around it, at the box's pixel count (so a
+      // small shape fills its thumbnail as a big one does; the box on the image stays the box)
+      const d = new Float32Array(P * P * C), k = (1.5 * b.side) / P, H = y1 - y0;
+      for (let y = 0; y < P; y++) for (let x = 0; x < P; x++) {
+        const sy = Math.max(0, Math.min(H - 1, Math.round(b.y + (y - (P - 1) / 2) * k))), sx = Math.max(0, Math.min(w - 1, Math.round(b.x + (x - (P - 1) / 2) * k)));
+        for (let ch2 = 0; ch2 < C; ch2++) d[(y * P + x) * C + ch2] = r.data[(sy * w + sx) * C + ch2];
+      }
+      this.queue.push({ c, pri: this.priorAt(c), patch: { data: d, size: P, channels: C }, e: b.e });
+    }
+  }
+
   /** Read a tile and queue its patches (the stride grid inside it), each with its prior. */
   private async readTile(t: Vec3) {
     const P = this.opt.patch, h = P / 2, W = this.opt.working, d3 = this.src.dims === 3;
-    const step = this.opt.stride ?? (d3 ? P / 2 : P);
+    if (this.spec.feature && !d3) { await this.shapeTile(t); return; }
+    const step = this.opt.stride ?? (this.spec.feature ? P / 4 : d3 ? P / 2 : P);  // (a shape must lie whole inside a box: quarter steps, so any up to 3/4 of a box does)
     // the grid starts at 0, on the chunk grid: in 2-D (stride P) every patch then lies inside one
     // tile, so a tile read downloads that tile alone; in 3-D (stride P/2) half the patches along
     // an axis reach into the chunk before, so a tile read takes the chunks before it (4, not 9)
@@ -640,7 +764,7 @@ export class Search {
   private async queuePatches(cs: Vec3[], tile?: number, st?: LazyTile) {
     if (!cs.length) return;
     const P = this.opt.patch, h = P / 2, W = this.opt.working, d3 = this.src.dims === 3;
-    const step = this.opt.stride ?? (d3 ? P / 2 : P);
+    const step = this.opt.stride ?? (this.spec.feature ? P / 4 : d3 ? P / 2 : P);  // (a shape must lie whole inside a box: quarter steps, so any up to 3/4 of a box does)
     const ext = (a: number) => cs.reduce(([m, M], c) => [Math.min(m, c[a]), Math.max(M, c[a])], [Infinity, -Infinity]);
     const [z0, zl] = ext(0), [y0, y1] = ext(1), [x0, x1] = ext(2), z1 = zl + 1;
     const blo: Vec3 = [z0, y0 - h, x0 - h], bhi: Vec3 = [z1, y1 + h, x1 + h];  // just the patches
@@ -780,7 +904,8 @@ export class Search {
         }
         if (this.queueDirty) { this.queue.sort((x, y) => y.pri - x.pri); this.queueDirty = false; }
         const batch = this.queue.splice(0, B);
-        const e = await this.emb.embed(batch.map((q) => q.patch), batch.map((q) => `${this.reads}|${W}|${P}|${q.c.join(",")}`), this.opt.brush, this.spec);
+        const e = batch.every((q) => q.e) ? batch.map((q) => q.e!)
+          : await this.emb.embed(batch.map((q) => q.patch), batch.map((q) => `${this.reads}|${W}|${P}|${q.c.join(",")}`), this.opt.brush, this.spec);
         const fresh: number[] = [];
         batch.forEach((q, k) => {
           this.sum ??= new Float64Array(e[k].length);
@@ -865,6 +990,7 @@ export class Search {
   private async setupRough() {
     // on by default with a GPU; `roughPass: true` forces it (tests, slow CPUs), false turns it off
     if (this.opt.roughPass === false || (this.opt.roughPass !== true && this.emb.provider !== "webgpu")) return;
+    if (this.spec.feature) return;  // shapes are not there two levels coarser
     const P = this.opt.patch, W = this.opt.working, d3 = this.src.dims === 3;
     const k = P / 4 >= 16 && W + 2 < this.src.levels.length ? 2 : P / 2 >= 16 && W + 1 < this.src.levels.length ? 1 : 0;
     if (!k) return;
@@ -1276,6 +1402,13 @@ export class Search {
    * half and double the field (one level finer and coarser), as the match options ask. */
   private async queryVariants(base: Patch, at: Vec3): Promise<Map<string, Float32Array>> {
     const m = this.opt.match ?? DEFAULT_MATCH, P = base.size, C = base.channels;
+    if (this.spec.feature) {
+      // by shape alone: size, place and tone never count; "any rotation" is the shape turned in
+      // steps of SHAPE_TURN degrees ("t15".."t345": clockwise), never mirrored (a mirrored letter is another letter)
+      const out = new Map([["id", shapeFeature(base)]]);
+      if (m.rotations) for (let a = SHAPE_TURN; a < 360; a += SHAPE_TURN) out.set(`t${a}`, shapeFeature(base, a));
+      return out;
+    }
     const patches: Patch[] = [base], keys = ["id"];
     if (m.rotations) {
       const rot = (d: Float32Array, k: number, flip: boolean) => {  // k quarter turns, optional mirror
@@ -1415,14 +1548,22 @@ export class Search {
     const m = this.opt.match ?? DEFAULT_MATCH, mu = this.adaptMean();
     let best = 0, bs = -Infinity;
     this.qvars.forEach((q, j) => { const v = similarity(it.e, q, m.focus, mu); if (v > bs) { bs = v; best = j; } });
+    bs -= this.dull(it.e, bs);
     const q = this.qvars[best], one = single(it.e), tok = it.e.length === PART;
     const ps: [Explain["parts"][number]["name"], number][] = tok ? [["tokens", 0]] : one ? [["look", 0]] : m.focus === "center" ? [["look", 0], ["centre", 2]]
       : m.focus === "brush" ? [["brushed", 3]] : [["look", 0], ["parts", 1]];
     const part = (p: number) => { const o = p * PART, sl = (a: Float32Array) => (one ? a : a.subarray(o, o + PART)); return similarity(sl(it.e), sl(q), "whole", mu && sl(mu)); };
     let s0 = -Infinity;
     for (const q0 of this.q0vars) s0 = Math.max(s0, similarity(it.e, q0, m.focus, mu));
+    s0 -= this.dull(it.e, s0);
     return { score: bs, parts: ps.map(([name, p]) => ({ name, value: part(p) })), variant: this.qlabels[best]?.key ?? "id",
              example: this.qlabels[best]?.ex ?? -1, feedback: bs - s0, adapted: !!mu };
+  }
+
+  /** By shape alone: what a candidate that scored `v` loses when a plain shape (a lump, an oval, a
+   * bar) describes it better than the query does: half of how much better. */
+  private dull(e: Float32Array, v: number): number {
+    return this.spec.feature ? 0.5 * Math.max(0, dullness(e) - v) : 0;
   }
 
   /** Score the candidates `only` (all of them when not given, or when "adapt" moves the mean)
@@ -1434,7 +1575,7 @@ export class Search {
       const it = this.items.get(i)!;
       let s = -Infinity;
       for (const q of this.qvars) s = Math.max(s, similarity(it.e, q, m.focus, mu));
-      it.s = s;
+      it.s = s -= this.dull(it.e, s);
       if (it.h >= 0) this.hs[it.h] = s;
     }
     this.hv++;

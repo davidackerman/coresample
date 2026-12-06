@@ -40,6 +40,14 @@ twice the first time, to run the model in several threads: about 4x one thread; 
 - **draw:** sketch what to find, in the data's tones or any colour (**look like the data** turns
   colours into the data's own by brightness, white its brightest, and adds its grain). It finds bold shapes such
   as craters; on EM it finds nothing, so add real examples there.
+- **Shape only** (Options > model; flat images, not volumes): no model at all. Each tile is
+  split into connected pieces by brightness and colour, and each piece's filled-in outline is
+  compared with the outline of what you clicked or drew. Size, tone, texture and which side is
+  bright never count; **any rotation** (on by default here) also matches it turned any way in
+  15 degree steps, never mirrored, and each hit says how far it is turned. Tiles are read from
+  all over the image in no order, so hits improve the longer it runs. A drawn L or O finds real
+  ones on Sentinel-2 within minutes; rarer shapes (H, E, W, R) needed millions of shapes, far
+  more than a few minutes read.
 - **type it:** name what to find (a lake, an airport, a crater) instead of clicking. It runs on
   PE-Core-S (Apache-2.0), a model that reads words as well as pictures (48 MB, and 127 MB more
   for the words, the first time). Made for photographs: on Sentinel-2 at 19 m/px it found
