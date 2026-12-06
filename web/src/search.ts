@@ -334,7 +334,19 @@ export class Search {
         for (let v = Math.max(0, y - 1); v <= Math.min(P - 1, y + 1); v++) for (let u = Math.max(0, x - 1); u <= Math.min(P - 1, x + 1); u++) { t += sk.data[(v * P + u) * C + c]; n++; }
         d[(y * P + x) * C + c] = ((t / n - lo) * 255) / (hi - lo);
       }
-      return { data: d, size: P, channels: C };
+      // with a band of the drawing's own background around it (the commonest tone along its edge):
+      // a stroke that runs to the pad's edge is still the drawn shape, not something cut off there
+      const m = Math.round(P / 6), S = P + 2 * m, out = new Float32Array(S * S * C);
+      for (let c = 0; c < C; c++) {
+        const edge: number[] = [];
+        for (let i = 0; i < P; i++) edge.push(d[i * C + c], d[((P - 1) * P + i) * C + c], d[i * P * C + c], d[(i * P + P - 1) * C + c]);
+        const bg = median(Float32Array.from(edge));
+        for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+          const u = x - m, v = y - m;
+          out[(y * S + x) * C + c] = u >= 0 && u < P && v >= 0 && v < P ? d[(v * P + u) * C + c] : bg;
+        }
+      }
+      return { data: out, size: S, channels: C };
     }
     if (!this.tokenMode) return sk;
     const S = 2 * P, med = median(sk.data), d = new Float32Array(S * S * C).fill(med);
@@ -375,6 +387,11 @@ export class Search {
       const base = await this.queryBase(sk ? NOWHERE : this.query);
       if (this.spec.feature) {  // by shape alone: the query is shown as the shape that was made of it, white on black (nothing: no shape was found in it)
         const m = silhouette(base), C = base.channels;
+        if (!m) {  // nothing to look for: say so, not a search for nothing
+          this.emit({ phase: "error", message: sk ? "No shape found in the drawing. Draw one solid piece, clearly darker or lighter than the rest."
+            : "No shape stands clear of the box's edges here. Click on something that fits inside the box, or choose a bigger box." });
+          return;
+        }
         pix = new Uint8Array(P * P * C);
         if (m) for (let y = 0; y < P; y++) for (let x = 0; x < P; x++)
           if (m[Math.floor((y * SHAPE_N) / P) * SHAPE_N + Math.floor((x * SHAPE_N) / P)]) pix.fill(255, (y * P + x) * C, (y * P + x + 1) * C);
@@ -390,7 +407,7 @@ export class Search {
         if (all) ({ tiles: this.order, scores: this.orderS } = all);
         else ({ tiles: this.order, scores: this.orderS } = this.unscanned(this.region));
         this.setReady();
-        this.emit({ phase: "read", tilesTotal: this.order.length, tilesBudget: this.order.length, message: all ? "reading tiles all over the data, in no order (flat areas last)" : "reading tiles, from the middle outward" });
+        this.emit({ phase: "read", tilesTotal: this.tiles(this.order.length), tilesBudget: this.tiles(this.order.length), message: all ? "reading tiles all over the data, in no order (flat areas last)" : "reading tiles, from the middle outward" });
         await this.resume();
         return;
       }
@@ -476,6 +493,8 @@ export class Search {
    * nowhere near the view). Tiles that are flat at a level where a tile is about a pixel (open
    * sea, bare sky) go last. Null when the level has too many tiles to list (zoom out). */
   private block = 0;  // everywhere(): tiles are read as blocks of this many each way (0: one by one, with a margin)
+  /** `n` entries of the read order as tiles (everywhere(): an entry is a block of them). */
+  private tiles(n: number): number { return this.block ? Math.min(this.state.levelTiles, n * this.block * this.block) : n; }
   private async everywhere(): Promise<{ tiles: Vec3[]; scores: number[] } | null> {
     const W = this.opt.working, L = this.src.levels[W], ch = L.chunk, ny = Math.ceil(L.shape[1] / ch[1]), nx = Math.ceil(L.shape[2] / ch[2]);
     if (!this.opt.expand || ny * nx > 4e6) return null;  // (a search kept to its region stays there)
@@ -890,7 +909,7 @@ export class Search {
           this.rank(fresh);
           this.prune();
           await new Promise((r) => setTimeout(r, 0));
-          this.emit({ tilesRead: this.next, patches: this.embedded, queued: 0, ...this.roughCounts(),
+          this.emit({ tilesRead: this.tiles(this.next), patches: this.embedded, queued: 0, ...this.roughCounts(),
                       firstHitSeconds: this.state.firstHitSeconds ?? (this.state.hits.length ? (performance.now() - this.t0) / 1000 : null) });
           continue;
         }
@@ -919,7 +938,7 @@ export class Search {
         if (this.opt.lazyNeighbours) this.lazyScored(batch, fresh);
         this.prune();
         await new Promise((r) => setTimeout(r, 0));  // let the page draw
-        this.emit({ tilesRead: this.next, patches: this.embedded, queued: this.queue.length, ...this.roughCounts(),
+        this.emit({ tilesRead: this.tiles(this.next), patches: this.embedded, queued: this.queue.length, ...this.roughCounts(),
                     firstHitSeconds: this.state.firstHitSeconds ?? (this.state.hits.length ? (performance.now() - this.t0) / 1000 : null) });
       }
     } catch (e) {  // the model failed (a lost GPU device...): paused, so Resume can try again
@@ -928,7 +947,7 @@ export class Search {
     this.reading = false;
     const all = !failed && !this.stopFlag && (this.next < budget || this.next >= this.order.length);
     const ruled = this.roughCounts().ruledOut;
-    this.emit({ phase: all ? "done" : "paused", tilesRead: this.next, queued: this.queue.length, ...this.roughCounts(),
+    this.emit({ phase: all ? "done" : "paused", tilesRead: this.tiles(this.next), queued: this.queue.length, ...this.roughCounts(),
                 message: failed ? `stopped: ${failed}` : !all ? "stopped"
                   : ruled ? `read the tiles the model picked; it ruled out ${ruled}`
                   : this.opt.expand ? "read every tile of the level" : "read every tile of the region" });

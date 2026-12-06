@@ -1055,11 +1055,12 @@ function drawExamples(cv: HTMLCanvasElement, pixs: Uint8Array[], P: number, C: n
 /** A duration: seconds, minutes, hours, days or years. */
 const dur = (t: number) => (t < 90 ? `${Math.round(t)} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 129600 ? `${Math.round(t / 3600)} hours`
                             : t < 6.3e7 ? `${Math.round(t / 86400)} days` : `${Math.round(t / 3.15e7)} years`);
-/** "~N for all of it" at this pace while searching outward (and a hint to zoom out if that is long). */
+/** "~N for all of it" at this pace while searching outward (and, if that is long, that a level
+ * further out is quicker to get through: it is a search for bigger things, not the same one). */
 function finishIn(st: State, total: number, done: number): string {
   if (st.phase !== "read" || st.seconds < 10 || !done || done >= total) return "";
   const t = ((total - done) * st.seconds) / done;
-  return `~${dur(t)} for all of it` + (t > 3600 ? " (zoom out: faster)" : "");
+  return `~${dur(t)} for all of it` + (t > 3600 ? " (zoomed out, a search is over sooner, for bigger things)" : "");
 }
 /** Whether the first search area is already the whole level (nothing to search outward). */
 function firstIsWhole(s: Search): boolean {
@@ -1786,17 +1787,19 @@ $("detail").addEventListener("change", async () => {
 
 // "Shape only": what the allow switches mean for it. A shape is the same shape at any size, in
 // any tone and bright or dark, so those switches (and the grain of "look like the data") have
-// nothing to add and are greyed out; "any rotation" is the shape turned in 15 degree steps, never
+// nothing to add and are hidden, and the pad is a black pen on white; "any rotation" is the shape turned in 15 degree steps, never
 // mirrored, and is turned on (which way up a lake lies is chance), then put back as it was.
 const SHAPE_OFF = ["scl", "inv", "adapt", "padscl", "padinv", "padtex"], ROT_TITLE = new Map<string, string>();
 let rotBefore: boolean | null = null;
 function shapeUi() {
   const shape = !!emb.spec.feature, rot = $<HTMLInputElement>("rot");
-  for (const id of SHAPE_OFF) {
-    const el = $<HTMLInputElement>(id);
-    el.disabled = shape;
-    el.parentElement!.style.opacity = shape ? "0.45" : "";
-  }
+  // not there at all (greyed out, a ticked box read as "on"); the pad: only what a shape needs
+  for (const id of SHAPE_OFF) $(id).parentElement!.style.display = shape ? "none" : "";
+  for (const el of [$("padtone").parentElement!, $("padtex").parentElement!.parentElement!, $("padview"), $("padfill")]) el.style.display = shape ? "none" : "";
+  $("padblank").textContent = shape ? "clear" : "blank";
+  // Options: how boxes are compared and examples combined are the model's business, not a shape's
+  for (const id of ["method", "focus", "combine"]) for (const el of [$(id), $(id).previousElementSibling as HTMLElement]) el.style.display = shape ? "none" : "";
+  if (!$("pad").hidden) openPad();
   for (const id of ["rot", "padrot"]) {
     const lab = $(id).parentElement!;
     if (!ROT_TITLE.has(id)) ROT_TITLE.set(id, lab.title);
@@ -1870,12 +1873,22 @@ function showPens() {
     b.style.boxShadow = `inset 0 -3px 0 ${pad.colour(t)}`;
   }
 }
+const SHAPE_PAD = {} as Source;  // padFor while the pad holds a drawing made for "Shape only"
 async function openPad() {
   if (!src) return;
   const W = searchLevel(), P = Number(patchSel.value);
   padAt = { W, P };
   if (!search) takeChannels();
   $("pad").hidden = false;
+  if (specNow().feature) {  // by shape alone: black on white, nothing of the data in it
+    $("padhelp").textContent = "Draw the shape as one solid piece. Only its outline counts: not its size, its colour or how bright it is.";
+    syncPadAllow();
+    if (padFor !== SHAPE_PAD || pad.P !== P) pad.reset(P, { dark: [20, 20, 20], mid: [240, 240, 240], light: [255, 255, 255], noise: 0 });
+    padFor = SHAPE_PAD;
+    pad.asPicked = false;
+    choosePen("dark");
+    return;
+  }
   pad.asPicked = src.channels === 3;
   $("padhelp").textContent = `One box of ${patchSize()}. ` + (src.channels === 3
     ? `The dark, mid and light pens are this data's own colours; the colour pen is searched as you pick it. "look like the data" softens the drawing and adds the data's grain.`
