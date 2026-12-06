@@ -10,6 +10,7 @@
 // raw tokens (n, 65, 384), fetched only then.
 import { Onnx, type OnnxModel } from "../../../chunkmirage/web/src/onnx.ts";
 import { CONTEXT, ClipTokenizer } from "./cliptok.ts";
+import { shapeFeature } from "./shape.ts";
 
 export const DIM = 1152;
 export const PART = 384;
@@ -41,6 +42,7 @@ export interface ModelSpec extends Prep {
   textFile?: string;   // its text tower (models/<textFile>.onnx): a typed query's embedding, in the same space
   textMb?: number;     // the text tower's download, the first time something is typed
   textParts?: number;  // the files it comes in (<textFile>.part0.onnx...; export_model.py: none over GitHub's 100 MB)
+  feature?: "shape";   // not a model: computed here from the pixels (shape.ts); no file, nothing to download
 }
 export const MODELS: ModelSpec[] = [
   { id: "112", name: "DINOv2-small", label: "DINOv2-small, fast (112 px)", input: 112, grid: 8, file: "dinov2-small-112",
@@ -52,6 +54,7 @@ export const MODELS: ModelSpec[] = [
     norm: "half", ownTokens: true, adapt: true, mb: 12 },
   { id: "pecore-s", name: "PE-Core-S", label: "PE-Core-S: finds what you type (112 px)", input: 112, grid: 7, file: "pecore-s16-112-clip",
     norm: "half", clip: true, textFile: "pecore-s16-text", mb: 48, textMb: 127, textParts: 2 },
+  { id: "shape", name: "Shape only", label: "Shape only: outlines at any size or tone, no model (2-D)", input: 64, grid: 8, file: "", mb: 0, clip: true, feature: "shape" },
 ];
 /** The model a typed query runs on (the one with a text tower). */
 export const TEXT_MODEL = MODELS.find((m) => m.textFile)!;
@@ -211,6 +214,20 @@ export class Embedder {
    * of the box's 8 x 8 parts matter, 0-1), a fourth part: the brushed tokens' weighted mean.
    * `sp`: the model (a search keeps the one it began with; the page's choice is for the next). */
   async embed(patches: Patch[], keys?: string[], brush?: Float32Array | null, sp: ModelSpec = this.spec): Promise<Float32Array[]> {
+    if (sp.feature) {  // no model: the box's shape, from its pixels
+      await new Promise((r) => setTimeout(r, 0));  // the page's turn, as between a model's batches
+      const t0 = performance.now();
+      const made = patches.map((p, i) => {
+        const k = keys ? `${keys[i]}|${sp.id}` : null;
+        let e = k ? this.cache.get(k) : undefined;
+        if (!e) { e = shapeFeature(p); if (k) this.cache.set(k, e); }
+        return e;
+      });
+      for (const k of this.cache.keys()) { if (this.cache.size <= 20000) break; this.cache.delete(k); }
+      this.seconds += (performance.now() - t0) / 1000;
+      this.count += patches.length;
+      return made;
+    }
     const size = sp.input, ch = sp.grey ? 1 : 3, n = ch * size * size, bk = brush ? `|b${brushKey(brush)}` : "";
     const model = this.file(brush && sp.brushFile ? sp.brushFile : sp.file);  // the others output their tokens already
     keys = keys?.map((k) => `${k}|${sp.id}${bk}`);
