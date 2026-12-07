@@ -91,9 +91,10 @@ const hitTiles = new Map<number, HTMLElement>();
 // ---------------------------------------------------------------------------------------
 /** A model file from Cache Storage when there, else downloaded once into it (12-44 MB each). */
 /** What the model is doing while it is not ready yet (shown by the model chip and the panel). */
-let modelNote: string | null = null;
+let modelNote: string | null = null, noteAt = 0;  // (noteAt: the model's patch count when the note was put up)
 function noteModel(text: string | null) {
   modelNote = text;
+  noteAt = emb.count;
   if (text) setModel("loading", text, `${emb.spec.name}: ${emb.spec.mb} MB the first time, then cached by the browser`);
   if (search?.state.phase === "query") panel(search.state);
 }
@@ -159,6 +160,7 @@ async function warmUp() {
 let loadNote = "";
 /** The model chip: its speed (patches through the model per second of its own time). */
 function showRate(rate: number, how: string) {
+  shown = { rate, how };
   if (emb.spec.feature) { setModel("gpu", `${emb.spec.name} \u00b7 no model: ${rate.toFixed(0)} boxes/s`, "Boxes are compared by the outline of the main shape in them, filled in: no model, nothing to download."); return; }
   const gpu = emb.provider === "webgpu";
   const detail = `${emb.spec.name}, ${emb.input} px input, ${rate.toFixed(0)} patches/s (${how}), ${loadNote}.`;
@@ -169,6 +171,14 @@ function showRate(rate: number, how: string) {
 }
 /** While searching, the speed over the last few seconds of model work. */
 let rateAt = { n: 0, s: 0, t: 0 };
+let shown: { rate: number; how: string } | null = null;  // what the chip last said
+// "starting the model", put up when a second model file is fetched (mid-search, or for "what matters"), ends
+// with the first pass after it: nothing else took it down, and the chip said it for the rest of the visit
+setInterval(() => {
+  if (modelNote !== "starting the model" || !shown || emb.count <= noteAt) return;
+  modelNote = null;
+  showRate(shown.rate, shown.how);
+}, 500);
 function liveRate() {
   if (modelNote || !emb.provider || (search && search.spec !== emb.spec)) return;  // the chip names the next search's model
   const now = performance.now(), dn = emb.count - rateAt.n, ds = emb.seconds - rateAt.s;
@@ -1060,7 +1070,7 @@ const dur = (t: number) => (t < 90 ? `${Math.round(t)} s` : t < 5400 ? `${Math.r
 function finishIn(st: State, total: number, done: number): string {
   if (st.phase !== "read" || st.seconds < 10 || !done || done >= total) return "";
   const t = ((total - done) * st.seconds) / done;
-  return `~${dur(t)} for all of it` + (t > 3600 ? " (zoomed out, a search is over sooner, for bigger things)" : "");
+  return `~${dur(t)} for all of it` + (t > 3600 ? " at this zoom (zoom out for a faster search, of larger things)" : "");
 }
 /** Whether the first search area is already the whole level (nothing to search outward). */
 function firstIsWhole(s: Search): boolean {
@@ -1795,8 +1805,7 @@ function shapeUi() {
   const shape = !!emb.spec.feature, rot = $<HTMLInputElement>("rot");
   // not there at all (greyed out, a ticked box read as "on"); the pad: only what a shape needs
   for (const id of SHAPE_OFF) $(id).parentElement!.style.display = shape ? "none" : "";
-  for (const el of [$("padtone").parentElement!, $("padtex").parentElement!.parentElement!, $("padview"), $("padfill")]) el.style.display = shape ? "none" : "";
-  $("padblank").textContent = shape ? "clear" : "blank";
+  for (const el of [$("padtone").parentElement!, $("padtex").parentElement!.parentElement!, $("padview").parentElement!]) el.style.display = shape ? "none" : "";
   // Options: how boxes are compared and examples combined are the model's business, not a shape's
   for (const id of ["method", "focus", "combine"]) for (const el of [$(id), $(id).previousElementSibling as HTMLElement]) el.style.display = shape ? "none" : "";
   if (!$("pad").hidden) openPad();
@@ -1890,9 +1899,7 @@ async function openPad() {
     return;
   }
   pad.asPicked = src.channels === 3;
-  $("padhelp").textContent = `One box of ${patchSize()}. ` + (src.channels === 3
-    ? `The dark, mid and light pens are this data's own colours; the colour pen is searched as you pick it. "look like the data" softens the drawing and adds the data's grain.`
-    : `Any colour works: "look like the data" turns it into this data's own greys by brightness and adds its grain; untick it to search the drawing as drawn.`);
+  $("padhelp").textContent = `Draw roughly what you want to find. The pad is one search box: ${patchSize()}.`;
   syncPadAllow();
   // the drawing made here before stays (to change it and search again); a new box size or dataset starts blank
   const s = src, keep = padFor === s && pad.P === P;
