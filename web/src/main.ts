@@ -3,7 +3,7 @@
 import { DEFAULT_PRESET, PRESETS, type Layer, type Preset } from "./datasets.ts";
 import { Embedder, MODELS, TEXT_MODEL, type Focus } from "./embedder.ts";
 import { scanInWorkers } from "./scanpool.ts";
-import { DETAIL, NOWHERE, Search, coarseLevelFor, type MatchOptions, type Method, type Spread, type State, type TextQuery } from "./search.ts";
+import { DETAIL, NOWHERE, Search, coarseLevelFor, type Hit, type MatchOptions, type Method, type Spread, type State, type TextQuery } from "./search.ts";
 import type { Patch, TokenGrid } from "./embedder.ts";
 import { SHAPE_TURN } from "./shape.ts";
 import { SketchPad, tonesOf, type Tone } from "./sketchpad.ts";
@@ -253,31 +253,40 @@ function toScreen(fx: number, fy: number) {
   return [(fx - view.cx) / view.scale + canvas.width / 2, (fy - view.cy) / view.scale + canvas.height / 2];
 }
 
+/** The hits boxed in the view, each with its rank: the 30 best, and the one last gone to from the
+ * list whatever its rank (so the place a click took you to is always marked). */
+let visited = -1;  // that hit's patch index
+function shownHits(): [Hit, number][] {
+  const hits = search?.state.hits ?? [], out: [Hit, number][] = hits.slice(0, 30).map((h, k) => [h, k]);
+  const k = visited < 0 ? -1 : hits.findIndex((h) => h.index === visited);
+  if (k >= 30) out.push([hits[k], k]);
+  return out;
+}
 function overlays() {
   if (ngv || gv || olv) {
     // what the boxes show: the examples, then the 30 best hits (a viewer redraws only on change)
-    const key = search ? `${search.state.examples}|${search.state.hits.slice(0, 30).map((h) => h.index).join(",")}` : "none";
+    const key = search ? `${search.state.examples}|${shownHits().map(([h]) => h.index).join(",")}` : "none";
     if (!boxesDue(key)) return;
   }
   if (ngv) {  // the boxes as a Neuroglancer annotation layer
     if (!search) { ngv.setBoxes([], []); return; }
     const st = search.state, f = 2 ** st.working, side = st.patch * f, d3 = src?.dims === 3;
     const box = (c: Vec3, lab?: string) => ({ fz: d3 ? c[0] * f : 0, fy: c[1] * f, fx: c[2] * f, side, label: lab });
-    ngv.setBoxes(queryBoxes(box), st.hits.slice(0, 30).map((h, k) => box(h.center, `#${k + 1}`)));
+    ngv.setBoxes(queryBoxes(box), shownHits().map(([h, k]) => box(h.center, `#${k + 1}`)));
     return;
   }
   if (gv) {  // the boxes as outlines on the globe
     if (!search) { gv.setBoxes([], []); return; }
     const st = search.state, f = 2 ** st.working, side = st.patch * f;
     const box = (c: Vec3, lab?: string) => ({ fx: c[2] * f, fy: c[1] * f, side, label: lab });
-    gv.setBoxes(queryBoxes(box), st.hits.slice(0, 30).map((h, k) => box(h.center, String(k + 1))));
+    gv.setBoxes(queryBoxes(box), shownHits().map(([h, k]) => box(h.center, String(k + 1))));
     return;
   }
   if (olv) {  // the boxes as OpenLayers features
     if (!search) { olv.setBoxes([], []); return; }
     const st = search.state, f = 2 ** st.working, side = st.patch * f;
     const box = (c: Vec3, lab?: string) => ({ fx: c[2] * f, fy: c[1] * f, side, label: lab });
-    olv.setBoxes(queryBoxes(box), st.hits.slice(0, 30).map((h, k) => box(h.center, String(k + 1))));
+    olv.setBoxes(queryBoxes(box), shownHits().map(([h, k]) => box(h.center, String(k + 1))));
     return;
   }
   if (!search || !src) return;
@@ -648,7 +657,7 @@ async function setSource(s: Source, v: Preset["view"], p: Preset | null, current
     });
   }
   $("attrib").textContent = `${s.name}: ${sizeText(s)}` + (s.attribution ? `. Data: ${s.attribution}` : "");
-  $("hint").textContent = (p?.note ? p.note + " " : "") + "Drag to pan, scroll to zoom, click to search; shift-click adds another example.";
+  $("hint").textContent = (p?.note && v === p.view ? p.note + " " : "") + "Drag to pan, scroll to zoom, click to search; shift-click adds another example.";
   $("hint").classList.remove("gone");
   $("dsname").textContent = p ? p.label : s.name;
   const [z0, y0, x0] = s.levels[0].shape;
@@ -928,13 +937,13 @@ function queryAt(fx: number, fy: number, fz?: number, add = false) {
   if (!src) return;
   if ((add || adding) && search && search.state.phase !== "error") { setAdding(false); addExampleAt(fx, fy, fz); return; }
   // a click on a hit's number in the view goes to that hit (as a click on it in the list does):
-  // on its label (drawn from the box's middle, up and to the right), or on a box too small to see into
+  // on its label (above the box's top left corner), or on a box too small to see into
   if (search && s2d()) {
     const k = zoomScale(), f = 2 ** search.state.working, side = (search.state.patch * f) / k;
     let best = -1, bd = Infinity;
     search.state.hits.forEach((h, n) => {
       const dx = (fx - h.center[2] * f) / k, dy = (fy - h.center[1] * f) / k, d = Math.hypot(dx, dy);
-      const onLabel = dx >= -3 && dx <= 12 + 8 * String(n + 1).length && dy >= -22 && dy <= 3;
+      const lx = dx + side / 2, ly = dy + side / 2, onLabel = lx >= -3 && lx <= 12 + 8 * String(n + 1).length && ly >= -22 && ly <= 3;
       if ((onLabel || (side < 28 && d < 14)) && d < bd) { bd = d; best = h.index; }
     });
     if (best >= 0) { goTo(best); return; }
@@ -985,6 +994,7 @@ function begin(c: Vec3, W: number, P: number, sketch?: Patch, text?: TextQuery) 
   // boxes as the model gets through in about 15 s on a GPU, a minute on a CPU)
   const cells = s.dims === 3 ? Infinity : (s.levels[W].shape[1] * s.levels[W].shape[2]) / (P * P), most = emb.provider === "webgpu" ? 6000 : 600;
   const stride = cells * 16 <= most ? P / 4 : cells * 4 <= most ? P / 2 : undefined;
+  visited = -1;
   search = new Search(s, emb, c, { working: W, patch: P, region, maxCoarseVoxels: COARSE_BUDGET, scanFn: scanInWorkers, topN: 60, preview: true, stride,
                                    match: matchOptions(), method: meth.value as Method, spread: spread(), sketch, text,
                                    expand: $<HTMLSelectElement>("region").value === "auto", brush: brushW ?? undefined,
@@ -1757,6 +1767,7 @@ whereCv.addEventListener("click", (e) => {  // go to the place clicked, keeping 
 function goTo(i: number) {
   if (!search || !src) return;
   const c = search.center(i), f = 2 ** search.state.working;
+  visited = i; overlays();
   if (gv) gv.goTo(c[2] * f, c[1] * f, f);
   if (olv) olv.goTo(c[2] * f, c[1] * f, f);
   if (ngv) ngv.goTo(c[2] * f, c[1] * f, c[0] * f, f);
@@ -1903,6 +1914,7 @@ function shapeUi() {
   for (const el of [$("padtone").parentElement!, $("padtex").parentElement!.parentElement!, $("padview").parentElement!]) el.style.display = shape ? "none" : "";
   // Options: how boxes are compared and examples combined are the model's business, not a shape's
   for (const id of ["method", "focus", "combine"]) for (const el of [$(id), $(id).previousElementSibling as HTMLElement]) el.style.display = shape ? "none" : "";
+  $("padmarkbtn").style.display = shape ? "none" : "";  // (a shape has no parts)
   if (!$("pad").hidden) openPad();
   for (const id of ["rot", "padrot"]) {
     const lab = $(id).parentElement!;
@@ -1999,6 +2011,7 @@ async function openPad() {
   // the drawing made here before stays (to change it and search again); a new box size or dataset starts blank
   const s = src, keep = padFor === s && pad.P === P;
   padFor = s;
+  if (!keep) { padMarks.fill(0); showPadMarks(false); }
   if (!keep) pad.reset(P, { dark: [40, 40, 40], mid: [128, 128, 128], light: [215, 215, 215], noise: 0 });
   try {  // the tones (greys or colours) and grain of what is on screen
     const side = Math.min(4 * P, 512), v = await viewPixels(W, side);
@@ -2048,14 +2061,24 @@ $("padsize").addEventListener("click", (e) => {
   pad.radius = Number(r);
   for (const b of $("padsize").querySelectorAll("button")) b.classList.toggle("on", b.dataset.r === r);
 });
-$("padblank").addEventListener("click", () => pad.blank());
+$("padblank").addEventListener("click", () => { pad.blank(); padMarks.fill(0); });
+// "what matters", on the drawing itself: the pad's button turns the pen into the marker (and back)
+const padMarks = new BrushPad($<HTMLCanvasElement>("padmark"), () => showPadMarks(), true);
+function showPadMarks(on = $("padmark").classList.contains("on")) {
+  $("padmark").classList.toggle("on", on);
+  padMarks.grid = on; padMarks.redraw();
+  const b = $("padmarkbtn");
+  b.classList.toggle("on", on);
+  b.textContent = on ? "done marking" : padMarks.marked ? `what matters: ${padMarks.marked} parts` : "what matters";
+}
+$("padmarkbtn").addEventListener("click", () => showPadMarks(!$("padmark").classList.contains("on")));
 $("padview").addEventListener("click", async () => { if (padAt && pad.P === padAt.P) { const v = await viewPixels(padAt.W, padAt.P); pad.load(v.data, v.channels); } });
 $("padgo").addEventListener("click", () => {
   if (!src || !padAt) return;
   const sk = pad.patch(src.channels, $<HTMLInputElement>("padtex").checked && !specNow().feature);  // (by shape alone: the strokes as drawn, grain would break them up)
   $("pad").hidden = true;
   countEvent(`draw/${countAs || "unknown"}`);
-  brushW = null;
+  brushW = padMarks.marked && !specNow().feature ? Float32Array.from(padMarks.w) : null;  // the parts marked on the drawing itself
   begin(NOWHERE, padAt.W, padAt.P, sk);
 });
 

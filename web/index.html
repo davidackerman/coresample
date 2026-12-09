@@ -203,7 +203,10 @@
   #brushbtn.on { color: var(--acc); border-color: var(--acc); }
   .padhead { display: flex; justify-content: space-between; align-items: center; }
   .padhead button { border: 0; background: transparent; color: var(--dim); padding: 0 4px; }
-  #padcv { display: block; width: 266px; height: 266px; margin: 8px 0; image-rendering: pixelated; border: 1px solid var(--line2); border-radius: 6px; cursor: crosshair; touch-action: none; background: #000; }
+  .padwrap { position: relative; width: 266px; height: 266px; margin: 8px 0; }
+  #padmark { position: absolute; inset: 0; width: 266px; height: 266px; border-radius: 6px; pointer-events: none; touch-action: none; cursor: cell; }
+  #padmark.on { pointer-events: auto; }
+  #padcv { display: block; width: 266px; height: 266px; margin: 0; image-rendering: pixelated; border: 1px solid var(--line2); border-radius: 6px; cursor: crosshair; touch-action: none; background: #000; }
   .padrow { margin-top: 6px; gap: 6px; font-size: 12px; }
   .padrow .lbl { width: 34px; }
   .padmore { margin-top: 8px; font-size: 12px; color: var(--dim); }
@@ -313,12 +316,12 @@
     <div id="pad" hidden>
       <div class="padhead"><b>Draw what to find</b><button id="padx" title="Close">&#10005;</button></div>
       <div class="help" id="padhelp">Draw roughly what you want to find.</div>
-      <canvas id="padcv" title="Draw here"></canvas>
+      <div class="padwrap"><canvas id="padcv" title="Draw here"></canvas><canvas id="padmark" title="Drag over the parts that matter"></canvas></div>
       <div class="row padrow"><span class="lbl">pen</span>
         <div class="seg" id="padtone"><button data-t="dark" class="on">dark</button><button data-t="mid" title="This data's middle tone">mid</button><button data-t="light">light</button><button data-t="any" title="Any colour: pick it on the right">colour</button></div>
         <input type="color" id="padcol" value="#ffffff" title="The colour pen's colour"></div>
       <div class="row padrow"><span class="lbl">size</span>
-        <div class="seg" id="padsize"><button data-r="1">thin</button><button data-r="2" class="on">medium</button><button data-r="5">thick</button></div><button style="margin-left:auto" id="padundo" title="Undo the last stroke, fill, clear or view (Ctrl+Z)" disabled>undo</button></div>
+        <div class="seg" id="padsize"><button data-r="1">thin</button><button data-r="2" class="on">medium</button><button data-r="5">thick</button></div><button id="padmarkbtn" class="tog" title="Then drag over the parts of the drawing that matter: the match compares only those parts, where they sit in the box. Press again to go back to drawing">what matters</button><button style="margin-left:auto" id="padundo" title="Undo the last stroke, fill, clear or view (Ctrl+Z)" disabled>undo</button></div>
       <details class="padmore"><summary>More</summary>
       <div class="row padrow"><span class="lbl">start</span><button id="padview" title="The box at the centre of the view, to draw over">the view</button><button id="padfill" title="Fill the box with the pen, as a background to draw on">fill</button></div>
       <div class="row padrow"><label title="Soften the drawing and give it the data's grain before the model sees it. On grey data the colour pen also becomes the data's own grey of that brightness (black: its darkest, white: its brightest); on colour data a picked colour stays as picked"><input type="checkbox" id="padtex" checked> look like the data</label></div>

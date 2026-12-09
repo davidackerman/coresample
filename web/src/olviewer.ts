@@ -8,6 +8,7 @@ import type ImageTile from "ol/ImageTile";
 import TileState from "ol/TileState";
 import Map from "ol/Map";
 import View from "ol/View";
+import Point from "ol/geom/Point";
 import Polygon from "ol/geom/Polygon";
 import TileLayer from "ol/layer/Tile";
 import VectorLayer from "ol/layer/Vector";
@@ -29,7 +30,7 @@ const square = (b: Box) => {
 };
 const label = (text: string, color: string) => new Text({
   text, font: "12px system-ui", fill: new Fill({ color }), backgroundFill: new Fill({ color: "#000a" }),
-  padding: [1, 3, 1, 3], textAlign: "left", textBaseline: "bottom", offsetX: 0, offsetY: -2, overflow: true,
+  padding: [1, 3, 1, 3], textAlign: "left", textBaseline: "bottom", offsetX: 2, offsetY: -3, overflow: true,
   placement: "point",
 });
 
@@ -84,10 +85,11 @@ export class OlViewer {
     });
     const boxStyle = (f: Feature) => {
       const kind = f.get("kind"), color = kind === "query" ? "#5ab0ff" : kind === "hover" ? "#5ab0ff" : "#ffd24a";
-      return new Style({
-        stroke: new Stroke({ color, width: kind === "query" ? 3 : 2, lineDash: kind === "hover" ? [6, 4] : undefined }),
-        text: f.get("label") ? label(f.get("label"), kind === "hit" ? "#ffd24a" : "#cfe6ff") : undefined,
-      });
+      const box = new Style({ stroke: new Stroke({ color, width: kind === "query" ? 3 : 2, lineDash: kind === "hover" ? [6, 4] : undefined }) });
+      if (!f.get("label")) return box;
+      // the words sit above the box's top left corner, not over what is in it
+      const e = f.getGeometry()?.getExtent();
+      return [box, new Style({ geometry: e ? new Point([e[0], e[3]]) : undefined, text: label(f.get("label"), kind === "hit" ? "#ffd24a" : "#cfe6ff") })];
     };
     const overlay = new VectorLayer({ source: this.boxes, style: (f) => boxStyle(f as Feature), updateWhileAnimating: true, updateWhileInteracting: true });
     this.hoverF.set("kind", "hover");
