@@ -980,7 +980,12 @@ function begin(c: Vec3, W: number, P: number, sketch?: Patch, text?: TextQuery) 
   warm();
   $("hint").classList.add("gone");
   const region = regionFor(W, P, c);
-  search = new Search(s, emb, c, { working: W, patch: P, region, maxCoarseVoxels: COARSE_BUDGET, scanFn: scanInWorkers, topN: 60, preview: true,
+  // a small flat image has few boxes: step the box by half or a quarter of its side, not a whole
+  // one, so a hit sits on what it found and not on the nearest square of a coarse grid (as many
+  // boxes as the model gets through in about 15 s on a GPU, a minute on a CPU)
+  const cells = s.dims === 3 ? Infinity : (s.levels[W].shape[1] * s.levels[W].shape[2]) / (P * P), most = emb.provider === "webgpu" ? 6000 : 600;
+  const stride = cells * 16 <= most ? P / 4 : cells * 4 <= most ? P / 2 : undefined;
+  search = new Search(s, emb, c, { working: W, patch: P, region, maxCoarseVoxels: COARSE_BUDGET, scanFn: scanInWorkers, topN: 60, preview: true, stride,
                                    match: matchOptions(), method: meth.value as Method, spread: spread(), sketch, text,
                                    expand: $<HTMLSelectElement>("region").value === "auto", brush: brushW ?? undefined,
                                    roughPass: ({ "1": true, "0": false } as Record<string, boolean>)[params.get("rough") ?? ""],

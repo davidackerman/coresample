@@ -116,11 +116,12 @@
   summary:focus:not(:focus-visible) { outline: none; }
   summary::before { content: "\25B8"; display: inline-block; width: 12px; transition: transform .15s; }
   details[open] summary::before { transform: rotate(90deg); }
-  .opts { display: grid; grid-template-columns: 64px 1fr; gap: 8px 10px; align-items: center; margin-top: 10px; }
+  .opts { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px 10px; align-items: center; margin-top: 10px; }
   .opts .lbl { font-size: 12px; }
   .opts .row { gap: 6px 12px; }
   .opts label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
-  .opts select { padding: 3px 6px; font-size: 12px; }
+  .opts select { padding: 3px 6px; font-size: 12px; max-width: 100%; min-width: 0; }
+  .opts .row select { flex: 1 1 110px; }  /* (two in a row share it, and wrap when it is too narrow) */
   #qwrap { display: flex; gap: 12px; align-items: flex-start; }
   #qcanvas { width: 64px; height: 64px; flex: none; image-rendering: pixelated; border: 2px solid var(--acc); border-radius: 6px; background: #000; }
   #qcanvas.none { border: 2px dashed var(--line2); background: transparent; }

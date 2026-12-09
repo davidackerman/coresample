@@ -4,6 +4,7 @@
 import type { GlobeSpec } from "./globeviewer.ts";
 import { OmeZarrSource, TileSource, legacySky, legacySurvey, openZoomify, type Source } from "./sources.ts";
 import { tiffSource } from "./remotetiff.ts";
+import { PrecomputedSource } from "./precomputed.ts";
 
 export interface Preset {
   id: string;
@@ -130,6 +131,12 @@ export const PRESETS: Preset[] = [
     view: { cx: 8978, cy: 558, z: 2666, scale: 4 },
     note: "A 3-D volume: scroll through z with the mouse wheel in Neuroglancer. Organelle segmentations are under Layers.",
     layers: helaLayers,
+  },
+  {
+    id: "hemibrain", label: "Fly brain (hemibrain): FIB-SEM volume", detail: "8 nm voxels, Janelia FlyEM", kind: "3-D EM", count: 56.7e12, volume: true,
+    open: () => PrecomputedSource.open("precomputed://gs://neuroglancer-janelia-flyem-hemibrain/emdata/clahe_yz/jpeg", "hemibrain EM"),
+    view: { cx: 19964, cy: 10088, z: 20697, scale: 25 },
+    note: "A 3-D volume of half a fruit fly's brain: click a cell body, a synapse-rich patch or a fibre bundle.",
   },
   {
     id: "idr-organoid", label: "Intestinal organoid: EM", detail: "IDR idr0083", kind: "2-D EM", count: 13.5e9,
