@@ -7,7 +7,8 @@ export class BrushPad {
   w = new Float32Array(BRUSH * BRUSH);
   private img = document.createElement("canvas");
   private paint: number | null = null;  // the value a drag sets (1 mark, 0 unmark), while dragging
-  constructor(private cv: HTMLCanvasElement, private changed: () => void) {
+  /** `overlay`: no picture of its own, it lies over one (the draw pad's canvas) and shows only the marks. */
+  constructor(private cv: HTMLCanvasElement, private changed: () => void, private overlay = false) {
     cv.width = cv.height = 256;
     const at = (e: PointerEvent) => {
       const r = cv.getBoundingClientRect();
@@ -44,17 +45,19 @@ export class BrushPad {
     this.w.set(w ?? new Float32Array(BRUSH * BRUSH));
     this.draw();
   }
+  grid = false;  // an overlay shows the parts' grid only while marking
+  redraw() { this.draw(); }
   fill(v: number) { this.w.fill(v); this.draw(); this.changed(); }
   get marked() { return this.w.reduce((n, v) => n + (v > 0 ? 1 : 0), 0); }
   private draw() {
     const g = this.cv.getContext("2d")!, S = this.cv.width, c = S / BRUSH;
     g.imageSmoothingEnabled = false;
-    g.drawImage(this.img, 0, 0, S, S);
+    if (this.overlay) g.clearRect(0, 0, S, S); else g.drawImage(this.img, 0, 0, S, S);
     const any = this.marked > 0;
-    g.fillStyle = "#000000a0";
+    g.fillStyle = this.overlay ? "#00000070" : "#000000a0";
     for (let i = 0; i < this.w.length; i++) if (any && !this.w[i]) g.fillRect((i % BRUSH) * c, Math.floor(i / BRUSH) * c, c, c);
     g.strokeStyle = "#ffffff22"; g.lineWidth = 1;
-    for (let k = 1; k < BRUSH; k++) {
+    for (let k = 1; k < BRUSH && (!this.overlay || this.grid); k++) {
       g.beginPath(); g.moveTo(k * c + 0.5, 0); g.lineTo(k * c + 0.5, S); g.stroke();
       g.beginPath(); g.moveTo(0, k * c + 0.5); g.lineTo(S, k * c + 0.5); g.stroke();
     }
