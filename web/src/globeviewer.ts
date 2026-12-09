@@ -80,7 +80,7 @@ export class GlobeViewer {
     // Mars cache does at several zooms: black streaks and holes on the globe) rebuilt as the map
     // rebuilds them, from their children or their parent
     tiles.requestImage = async (x: number, y: number, level: number) => {
-      const b = await this.src.blob(level, x, y);
+      const b = await this.src.blob(level, x, y, true);
       if (!b) throw new Error(`no tile ${level}/${y}/${x}`);
       // flipped vertically, as Cesium makes its own imagery bitmaps (WebGL cannot flip a bitmap
       // on upload): unflipped, every tile was drawn upside down

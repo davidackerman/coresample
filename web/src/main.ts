@@ -661,9 +661,7 @@ async function setSource(s: Source, v: Preset["view"], p: Preset | null, current
   zb.style.display = s.dims === 3 && !ngv ? "flex" : "none";
   if (s.dims === 3) { zIn.max = String(s.levels[0].shape[0] - 1); zIn.value = String(view.z); $("zval").textContent = zIn.value; }
   if (p?.patch) { patchSel.value = String(p.patch); showPatch(); }
-  // the default box: 128 px on a flat image (big enough to see and aim), 64 in a volume (a 128 px
-  // box there is twice the usual 64 px chunk each way, and its search finds little)
-  else if (!patchPicked) { patchSel.value = s.dims === 3 ? "64" : "128"; showPatch(); }
+  else if (!patchPicked) { patchSel.value = "64"; showPatch(); }  // the default box, unless one was picked by hand
   fillLayers(ngv ? p?.layers ?? [] : []);
   fillLevels(s);
   const u = new URL(location.href);
@@ -925,9 +923,22 @@ function addExampleAt(fx: number, fy: number, fz?: number) {
                        (e) => { if (s === search) toast(`could not add it: ${(e as Error).message ?? e}`); });
 }
 
+const s2d = () => !!src && src.dims !== 3;
 function queryAt(fx: number, fy: number, fz?: number, add = false) {
   if (!src) return;
   if ((add || adding) && search && search.state.phase !== "error") { setAdding(false); addExampleAt(fx, fy, fz); return; }
+  // a click on a hit's number in the view goes to that hit (as a click on it in the list does):
+  // on its label (drawn from the box's middle, up and to the right), or on a box too small to see into
+  if (search && s2d()) {
+    const k = zoomScale(), f = 2 ** search.state.working, side = (search.state.patch * f) / k;
+    let best = -1, bd = Infinity;
+    search.state.hits.forEach((h, n) => {
+      const dx = (fx - h.center[2] * f) / k, dy = (fy - h.center[1] * f) / k, d = Math.hypot(dx, dy);
+      const onLabel = dx >= -3 && dx <= 12 + 8 * String(n + 1).length && dy >= -22 && dy <= 3;
+      if ((onLabel || (side < 28 && d < 14)) && d < bd) { bd = d; best = h.index; }
+    });
+    if (best >= 0) { goTo(best); return; }
+  }
   const s = src;
   const P = Number($<HTMLSelectElement>("patch").value);
   const W = searchLevel();   // search at the level being viewed (as the hover box shows)
@@ -1793,10 +1804,74 @@ function offerAgain() {
   $("again").hidden = !what.length;
   $("againwhat").textContent = what.join(", ");
 }
-// the optional guide: what each control does (index.html #guide)
-$("guidebtn").addEventListener("click", () => { $("guide").hidden = !$("guide").hidden; });
+// the guide: a tour that points at each part of the page in turn and says what it is for (the
+// same on one page: #guide, from the tour's "all on one page")
+const TOUR: { at: string; title: string; text: string; inside?: boolean }[] = [
+  { at: "#stage", inside: true, title: "The image", text: "Scroll to zoom, drag to move. The blue dashed box follows the pointer: click, and the search looks for more places like what is in the box." },
+  { at: "#dsbtn", title: "What to search", text: "Pick a dataset here: Earth, the Moon, Mars, the sky, microscopy. \"+ Your data\" opens your own, from a link or a folder on this computer." },
+  { at: "#patchseg", title: "Box size", text: "The side of the blue box in pixels. A bigger number is a bigger box on screen. For something much bigger than the box, zoom out instead: the box then covers more ground and the search is faster." },
+  { at: "#drawbtn", title: "Draw it", text: "No example to click? Sketch the thing and search for the sketch." },
+  { at: "#textform", title: "Or type it", text: "Words instead of an example, such as \"a lake\". It downloads a second model the first time, and suits Earth, the Moon and Mars best." },
+  { at: "#options > summary", title: "Options", text: "Everything in here is optional. The next few steps go through it; most searches never need it." },
+  { at: "#level", title: "Level", text: "The resolution that is searched. \"auto\" is the one on screen, so zooming sets it. Leave it." },
+  { at: "#region", title: "Region", text: "Where to look. \"auto\" starts around your click and spreads out to the whole dataset." },
+  { at: "#method", title: "Method", text: "\"patches\" compares box by box. \"tiles + tokens\" runs whole tiles through the model and places hits more finely. Leave it unless curious." },
+  { at: "#detail", title: "Model", text: "What judges \"similar\". The default suits most images. \"Shape only\" compares outlines with no model at all. Changing it offers to search again." },
+  { at: "#focus", title: "Compare", text: "Compare the whole box, or only the object at its centre (useful when the surroundings vary)." },
+  { at: "#far", title: "Spacing", text: "Keep hits away from your click, and away from each other, so they are not all neighbours." },
+  { at: "#combine", title: "Examples", text: "With several examples: a hit must look like their average (\"mean\"), or like any one of them." },
+  { at: "#rot", title: "Allow", text: "Also accept the thing turned (any rotation), bigger or smaller (any size), or with light and dark swapped. These apply at once to a running search." },
+  { at: "#qwrap", title: "The search", text: "Your box, and what the search is doing: how many boxes it has compared, how much it has downloaded, and when the first hits came." },
+  { at: ".actions", title: "While it runs", text: "Pause stops the downloads. \"+ example\" adds another example of the same thing (or shift-click the image). \"what matters\" lets you paint the parts of your box that count." },
+  { at: "#wheresec", title: "Where it has looked", text: "A map of the whole dataset: what has been read so far, where the hits are, and how well each place matched. Click it to go there." },
+  { at: ".hits-head", title: "Hit tools", text: "\"match\" and \"why\" show which parts of each hit look like your box and how its score came about. \"csv\" saves the list. best / nearest / farthest orders it." },
+  { at: "#hits", title: "The hits", text: "Best first, and they keep improving as more is read. Click one to go there. On a hit, ✓ means more like this and ✕ means fewer like this: the list re-ranks." },
+  { at: "#model", title: "The model", text: "Whether the model runs on your graphics card (fast) or your processor (slow), and how many boxes a second it manages." },
+];
+let tourAt = -1;
+function tourShow(n: number) {
+  const ring = $("tourring"), card = $("tourcard");
+  tourAt = n;
+  if (n < 0 || n >= TOUR.length) { ring.hidden = card.hidden = true; tourAt = -1; return; }
+  $("guide").hidden = true;
+  const st = TOUR[n];
+  let el = document.querySelector<HTMLElement>(st.at);
+  if (el?.closest("#options")) ($("options") as HTMLDetailsElement).open = true;
+  if (el && ["rot", "far", "detail"].includes(el.id)) el = el.closest<HTMLElement>(".row") ?? el;  // the whole row of switches
+  let later = false;
+  if (!el || !el.getClientRects().length) { later = true; el = document.querySelector<HTMLElement>("aside")!; }  // not on the page yet
+  el.scrollIntoView({ block: "nearest" });
+  for (let p = el.parentElement; p; p = p.parentElement) p.scrollLeft = 0;  // (up and down only: a wide row must not slide the panel sideways)
+  const r = el.getBoundingClientRect(), pad = st.inside || later ? -6 : 5;
+  ring.hidden = card.hidden = false;
+  const x0 = Math.max(2, r.left - pad), y0 = Math.max(2, r.top - pad), x1 = Math.min(innerWidth - 2, r.right + pad), y1 = Math.min(innerHeight - 2, r.bottom + pad);  // (kept on the page)
+  Object.assign(ring.style, { left: `${x0}px`, top: `${y0}px`, width: `${x1 - x0}px`, height: `${y1 - y0}px` });
+  $("tourtitle").textContent = st.title;
+  $("tourtext").textContent = st.text + (later ? " (It shows up here once a search is running.)" : "");
+  $("tourn").textContent = `${n + 1} of ${TOUR.length}`;
+  $<HTMLButtonElement>("tourback").disabled = n === 0;
+  $("tournext").textContent = n === TOUR.length - 1 ? "Done" : "Next";
+  // the card: inside a big target, else beside it (left of the side panel's parts), else under it
+  const cw = card.offsetWidth, chh = card.offsetHeight, W = innerWidth, H = innerHeight;
+  let x: number, y: number;
+  if (st.inside || later) { x = st.inside ? r.left + (r.width - cw) / 2 : r.left - cw - 16; y = r.top + Math.min(120, (r.height - chh) / 2); }
+  else if (r.left > W / 2 && r.left - cw - 16 > 0) { x = r.left - cw - 16; y = r.top; }
+  else { x = r.left; y = r.bottom + 14; }
+  card.style.left = `${Math.max(8, Math.min(W - cw - 8, x))}px`;
+  card.style.top = `${Math.max(8, Math.min(H - chh - 8, y))}px`;
+}
+$("guidebtn").addEventListener("click", () => tourShow(tourAt < 0 ? 0 : -1));
+$("tournext").addEventListener("click", () => tourShow(tourAt + 1));
+$("tourback").addEventListener("click", () => tourShow(tourAt - 1));
+$("tourx").addEventListener("click", () => tourShow(-1));
+$("tourall").addEventListener("click", () => { tourShow(-1); $("guide").hidden = false; });
 $("guidex").addEventListener("click", () => { $("guide").hidden = true; });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("guide").hidden = true; });
+window.addEventListener("resize", () => { if (tourAt >= 0) tourShow(tourAt); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("guide").hidden = true; tourShow(-1); }
+  else if (tourAt >= 0 && e.key === "ArrowRight") tourShow(tourAt + 1);
+  else if (tourAt >= 0 && e.key === "ArrowLeft" && tourAt > 0) tourShow(tourAt - 1);
+});
 $("againyes").addEventListener("click", () => { $("again").hidden = true; again(); });
 $("againno").addEventListener("click", () => { $("again").hidden = true; });
 $("method").addEventListener("change", offerAgain);

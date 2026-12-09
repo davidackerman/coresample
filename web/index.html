@@ -74,6 +74,12 @@
 
   /* layout */
   #guide { position: fixed; top: 54px; right: 10px; z-index: 40; width: min(430px, calc(100vw - 20px)); max-height: calc(100vh - 64px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 12px 32px #000a; }
+  #tourring { position: fixed; z-index: 50; pointer-events: none; border: 2px solid var(--acc); border-radius: 8px; box-shadow: 0 0 0 9999px #0009; transition: left .18s, top .18s, width .18s, height .18s; }
+  #tourcard { position: fixed; z-index: 51; width: min(320px, calc(100vw - 16px)); background: var(--panel); border: 1px solid var(--acc); border-radius: 10px; box-shadow: 0 12px 32px #000c; padding: 12px 14px; }
+  #tourring[hidden], #tourcard[hidden] { display: none; }
+  #tourcard .thead { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; } #tourn { color: var(--faint); font-size: 11px; }
+  #tourtext { margin: 6px 0 12px; line-height: 1.5; }
+  #tourcard .tfoot { display: flex; gap: 6px; align-items: center; } #tourcard .tfoot button { padding: 2px 10px; } #tourall { white-space: nowrap; }
   #guide[hidden] { display: none; }
   #guide .ghead { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
   #guide .ghead button { padding: 1px 8px; font-size: 11px; }
@@ -251,9 +257,15 @@
   <button id="globe" style="display:none" title="Switch between the globe and the flat map (the search runs on the flat mosaic either way)">globe</button>
   <div class="spacer"></div>
   <span id="model" class="model" title="The model (DINOv2-small) loads once the view has its first data, or at your first click"><i></i><span>model loads after the view</span></span>
-  <button id="guidebtn" title="What each control does, in a few lines">Guide</button>
+  <button id="guidebtn" title="A tour of the page: what each part does, one step at a time">Guide</button>
   <a href="https://github.com/davidackerman/coresample" target="_blank" title="The source code, and how it works">GitHub</a>
 </header>
+<div id="tourring" hidden></div>
+<div id="tourcard" hidden>
+  <div class="thead"><b id="tourtitle"></b><span id="tourn"></span></div>
+  <div id="tourtext"></div>
+  <div class="tfoot"><button id="tourall" class="link" title="Every step on one page, to read through">all on one page</button><span style="flex:1"></span><button id="tourx">Close</button><button id="tourback">Back</button><button id="tournext" class="primary">Next</button></div>
+</div>
 <div id="guide" hidden>
   <div class="ghead"><b>Guide</b><button id="guidex" title="Close (Esc)">close</button></div>
   <div class="gbody">
@@ -333,7 +345,7 @@
       <div class="title">Search for</div>
       <div class="row">
         <div class="seg" id="patchseg" title="The size of the box a click searches for, in pixels of the search level. Bigger numbers make a bigger box on screen"><button>32</button><button>64</button><button>96</button><button>128</button><button>192</button><button>256</button></div>
-        <select id="patch" hidden><option>32</option><option>64</option><option>96</option><option selected>128</option><option>192</option><option>256</option></select>
+        <select id="patch" hidden><option>32</option><option selected>64</option><option>96</option><option>128</option><option>192</option><option>256</option></select>
         <span id="psize"></span>
         <button id="drawbtn" title="Draw what you are looking for instead of clicking an example">draw</button>
       </div>

@@ -65,7 +65,7 @@ export class OlViewer {
         ...(dsp ? {} : { tileLoadFunction: (tile: import("ol/Tile").default, _url: string) => {
           const [zi, x, y] = tile.getTileCoord(), z = zooms[zi];
           const img = (tile as ImageTile).getImage() as HTMLImageElement;
-          src.blob(z, x, y).then((b) => {
+          src.blob(z, x, y, true).then((b) => {
             if (!b) { tile.setState(TileState.ERROR); return; }
             // keep the object URL alive well past "load": Chrome decodes images lazily when they
             // are drawn, and a URL revoked at load left tiles drawn only partly (cut off, black)

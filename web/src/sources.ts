@@ -511,16 +511,23 @@ export class TileSource implements Source {
   private active = 0;
   private queue: (() => void)[] = [];
   private cool = 0;  // no request starts before this time (the server asked to slow down)
+  private urgent: (() => void)[] = [];  // the view's requests waiting: they go before the search's
   /** Requests in flight or waiting for a slot. */
-  get waiting() { return this.active + this.queue.length; }
-  private async slot<T>(f: () => Promise<T>): Promise<T> {
-    const max = this.spec.maxConcurrent ?? 12;
-    if (this.active >= max) await new Promise<void>((r) => this.queue.push(r));
+  get waiting() { return this.active + this.queue.length + this.urgent.length; }
+  /** One request at a time per slot. The view's (urgent) go first and have slots of their own, so
+   * panning and zooming do not wait behind a search's downloads. */
+  private async slot<T>(f: () => Promise<T>, urgent = false): Promise<T> {
+    const max = this.spec.maxConcurrent ?? 12, mine = urgent || max < 8 ? max : max - 4;
+    while (this.active >= mine) await new Promise<void>((r) => (urgent ? this.urgent : this.queue).push(r));
     this.active++;
     try {
       for (let w = this.cool - Date.now(); w > 0; w = this.cool - Date.now()) await new Promise((r) => setTimeout(r, w));
       return await f();
-    } finally { this.active--; this.queue.shift()?.(); }
+    } finally {
+      this.active--;
+      if (this.urgent.length) this.urgent.shift()!();
+      else if (this.active < (max < 8 ? max : max - 4)) this.queue.shift()?.();
+    }
   }
 
   private blobs = new Lru<Promise<Blob | null>>(256 << 20);
@@ -531,12 +538,12 @@ export class TileSource implements Source {
    * missing rows are black bands, and in places a whole block of them repeats one picture) or
    * error pages: such a tile is rebuilt from its four children (sharp), else from its parent's
    * quarter (or grandparent's...), else the file is used as it came. */
-  blob(zoom: number, x: number, y: number): Promise<Blob | null> {
+  blob(zoom: number, x: number, y: number, urgent = false): Promise<Blob | null> {
     const key = `${zoom}/${x}/${y}`;
     let b = this.blobs.get(key);
     if (!b) {
       const p: Promise<Blob | null> = b = (async () => {
-        const raw = await this.fetchTile(zoom, x, y);
+        const raw = await this.fetchTile(zoom, x, y, urgent);
         if (!raw || (await complete(raw))) return raw;
         return (await this.fromChildren(zoom, x, y)) ?? (await this.fromParent(zoom, x, y)) ?? raw;
       })();
@@ -547,11 +554,11 @@ export class TileSource implements Source {
   }
 
   /** The tile's file as the server sends it (retried; null when there is none). */
-  private async fetchTile(zoom: number, x: number, y: number): Promise<Blob | null> {
+  private async fetchTile(zoom: number, x: number, y: number, urgent = false): Promise<Blob | null> {
     for (let attempt = 0, slowed = 0; attempt < 5; attempt++) {
       const wait = 300 * 2 ** attempt;
       try {
-        const r = await this.slot(() => fetch(this.spec.url(zoom, x, y), readInit()));
+        const r = await this.slot(() => fetch(this.spec.url(zoom, x, y), readInit()), urgent);
         if (r.status === 404 || r.status === 400) return null;  // no tile there
         if (r.status >= 500 && r.status !== 503 && attempt >= 1) return null;  // a broken tile (some caches have gaps)
         if (r.status === 429 || r.status === 503) {
