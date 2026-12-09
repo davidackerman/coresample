@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DIM, Embedder } from "../src/embedder.ts";
 import { DEFAULT_MATCH, NOWHERE, resized, Search, swapTones } from "../src/search.ts";
+import { scan } from "../src/scan.ts";
 import type { Level, Region, Source, Vec3 } from "../src/sources.ts";
 
 /** A 1024 x 1024 image of `f(y, x)` (0-255) with 5 levels, 256 px tiles; counts its reads. */
@@ -124,4 +125,24 @@ test("any size, for a drawing: drawn at half the size it is in the data, its pla
   assert.equal(s.explain(h!.index)?.variant, "s-1");
   const small = resized(sketch, false);
   assert.equal(small.data[0], small.data[5], "the shrunk drawing has one tone around it");
+});
+
+test("with the preview, the boxes around the query are hits before the quick pass ends, and none is read twice", async () => {
+  const { emb, counter } = embedder(), src = source("preview", stripes);
+  // a quick pass that takes a while: the hits there are by the time it returns are the preview's
+  let during = -1;
+  const s: Search = new Search(src, emb, [0, 480, 480], { ...options(), topN: 300, preview: true,
+    scanFn: async (inp) => { await new Promise((r) => setTimeout(r, 600)); during = s.state.hits.length; return scan(inp); } });
+  await s.start();
+  assert.equal(s.state.phase, "done");
+  assert.ok(during > 0, `hits while the quick pass ran: ${during}`);
+  assert.ok((s.state.firstHitSeconds ?? 9) < 0.6, `first hits after ${s.state.firstHitSeconds} s`);
+  const plain = new Search(source("plain", stripes), embedder().emb, [0, 480, 480], { ...options(), topN: 300 });
+  await plain.start();
+  // the same boxes in the end, each through the model once (the query's own variants aside)
+  const key = (h: { center: Vec3 }) => h.center.join(",");
+  assert.deepEqual(new Set(s.state.hits.map(key)), new Set(plain.state.hits.map(key)));
+  assert.equal(new Set(s.state.hits.map(key)).size, s.state.hits.length, "no box twice");
+  assert.equal(s.state.patches, plain.state.patches, "as many boxes through the model");
+  void counter;
 });

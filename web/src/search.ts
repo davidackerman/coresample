@@ -67,6 +67,7 @@ export interface Options {
   roughFit?: boolean;         // roughTokens: a chunk plane just over a whole number of crops shrunk (up to 15%) to fit them
   lazyNeighbours?: LazyPolicy; // 3-D: a tile's neighbour chunks downloaded only when its own patches look promising (test 15)
   method?: Method;
+  preview?: boolean;          // 2-D clicks: the boxes nearest the query through the model at once, while the quick pass runs (first hits in a second or two)
   match?: MatchOptions;
   stride?: number;            // patch grid step (default P/2 in 3-D, P in 2-D)
   sketch?: Patch;             // a drawing (P x P at the working level) to search for instead of a place
@@ -411,6 +412,7 @@ export class Search {
         await this.resume();
         return;
       }
+      const pre = this.opt.preview ? this.preview().catch(() => {}) : null;  // hits around the query meanwhile
       // 1. the cheap scan's query: its window at the coarse level
       const C = this.chooseCoarse(), f = 2 ** (C - W);
       const sw = Math.max(2, Math.round(P / f));
@@ -433,6 +435,7 @@ export class Search {
       try { ({ tiles: this.order, scores: this.orderS } = await this.scanRegion(this.region)); } finally { clearInterval(tick); }
       this.live();
       this.emit({ scanSeconds: (performance.now() - ts) / 1000, scanRead: need, scanChunks: need });
+      await pre;  // (the model is one at a time: the rough pass after the preview)
       await this.setupRough();
       this.live();
       this.setReady();
@@ -447,6 +450,38 @@ export class Search {
 
   /** A typed query's start: no place and no picture, so no quick pass; the region's tiles from
    * its middle outward, then the reads (the rough pass ordering them where there is one). */
+  private seen = new Set<string>();  // box centres the preview put through the model: not read again
+  /** The boxes nearest the query through the model before anything else: its tile and the eight
+   * around it (on screen already, so cached), the nearest boxes of them. The quick pass over a
+   * coarser level, which orders the rest of the search, took 6 to 12 s before the first hit on a
+   * fast server; these show in a second or two. 2-D clicks only. */
+  private async preview() {
+    if (this.src.dims === 3 || this.spec.feature || this.opt.text || this.opt.sketch || this.tokenMode) return;
+    const W = this.opt.working, P = this.opt.patch, ch = this.src.levels[W].chunk, q = this.query;
+    const ty = Math.floor(q[1] / ch[1]), tx = Math.floor(q[2] / ch[2]), skipped = this.skipped;
+    const tiles: Vec3[] = [];
+    for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) if (ty + dy >= 0 && tx + dx >= 0) tiles.push([0, ty + dy, tx + dx]);
+    await Promise.all(tiles.map((t) => this.readTile(t)));
+    this.skipped = skipped;  // (their blank boxes are counted when the tiles are read in their turn)
+    const d = (c: Vec3) => Math.hypot(c[1] - q[1], c[2] - q[2]);
+    const near = this.queue.splice(0).sort((a, b) => d(a.c) - d(b.c)).slice(0, this.emb.provider === "webgpu" ? 192 : 32);
+    if (this.cancelled || !near.length) return;
+    const e = await this.emb.embed(near.map((n) => n.patch), near.map((n) => `${this.reads}|${W}|${P}|${n.c.join(",")}`), this.opt.brush, this.spec);
+    this.live();
+    const fresh: number[] = [];
+    near.forEach((n, k) => {
+      this.sum ??= new Float64Array(e[k].length);
+      for (let i = 0; i < e[k].length; i++) this.sum[i] += e[k][i];
+      const id = this.nextId++;
+      this.items.set(id, { c: n.c, e: e[k], pix: Uint8Array.from(n.patch.data), s: -Infinity, h: this.heatAdd(n.c, -Infinity) });
+      this.seen.add(n.c.join(","));
+      fresh.push(id);
+    });
+    this.embedded += near.length;
+    this.rank(fresh);
+    this.emit({ patches: this.embedded, firstHitSeconds: this.state.firstHitSeconds ?? (this.state.hits.length ? (performance.now() - this.t0) / 1000 : null) });
+  }
+
   private async startText(tx: TextQuery) {
     if (tx.e.length !== (await this.embedWidth())) throw new Error(`${this.spec.name} cannot be searched with text`);
     this.live();
@@ -794,6 +829,7 @@ export class Search {
     try { r = await this.src.read(W, blo, bhi, zs); } catch { return; }  // a tile that fails is skipped
     const [rz, by, bx] = r.shape, C = r.channels, kz = rz === z1 - z0 ? 1 : zs;  // a source may give every plane
     for (const c of cs) {
+      if (this.seen.size && this.seen.has(c.join(","))) continue;  // the preview had it
       const d = new Float32Array(P * P * C);
       for (let y = 0; y < P; y++) {
         const row = (((c[0] - z0) / kz) * by + (c[1] - h + y - blo[1])) * bx + (c[2] - h - blo[2]);
