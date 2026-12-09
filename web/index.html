@@ -73,6 +73,15 @@
   @keyframes pulse { 50% { opacity: .3; } }
 
   /* layout */
+  #guide { position: fixed; top: 54px; right: 10px; z-index: 40; width: min(430px, calc(100vw - 20px)); max-height: calc(100vh - 64px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 12px 32px #000a; }
+  #guide[hidden] { display: none; }
+  #guide .ghead { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  #guide .ghead button { padding: 1px 8px; font-size: 11px; }
+  #guide .gbody { overflow: auto; padding: 2px 14px 14px; line-height: 1.5; }
+  #guide h4 { margin: 14px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+  #guide ol { margin: 0; padding-left: 18px; } #guide li + li { margin-top: 3px; } #guide p { margin: 8px 0 0; color: var(--dim); }
+  #guide dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; }
+  #guide dt { color: var(--acc); max-width: 110px; } #guide dd { margin: 0; color: var(--text); }
   main { display: flex; height: calc(100% - 48px); }
   #stage { position: relative; flex: 1; min-width: 0; background: #000; }
   #view { width: 100%; height: 100%; display: block; cursor: crosshair; background: #000; }
@@ -242,8 +251,47 @@
   <button id="globe" style="display:none" title="Switch between the globe and the flat map (the search runs on the flat mosaic either way)">globe</button>
   <div class="spacer"></div>
   <span id="model" class="model" title="The model (DINOv2-small) loads once the view has its first data, or at your first click"><i></i><span>model loads after the view</span></span>
-  <a href="https://github.com/davidackerman/coresample" target="_blank">How it works</a>
+  <button id="guidebtn" title="What each control does, in a few lines">Guide</button>
+  <a href="https://github.com/davidackerman/coresample" target="_blank" title="The source code, and how it works">GitHub</a>
 </header>
+<div id="guide" hidden>
+  <div class="ghead"><b>Guide</b><button id="guidex" title="Close (Esc)">close</button></div>
+  <div class="gbody">
+    <h4>The short version</h4>
+    <ol>
+      <li>Pick a dataset (top left), and zoom until the thing you want fills the blue box.</li>
+      <li>Click it. Hits appear on the right, best first, and keep coming until you press Pause.</li>
+      <li>On a hit, &#10003; means "more like this" and &#10005; means "fewer like this". The list re-ranks.</li>
+    </ol>
+    <p>That is all most searches need. Everything below is optional.</p>
+    <h4>What to search for</h4>
+    <dl>
+      <dt>32 &hellip; 256</dt><dd>The side of the blue box, in pixels. A bigger number is a bigger box on screen. For something much bigger than the box, zoom out: the box then covers more ground, and the search is faster.</dd>
+      <dt>draw</dt><dd>Sketch the thing instead of clicking an example of it.</dd>
+      <dt>or type it</dt><dd>Words instead of an example ("a lake"). Downloads a second model the first time; suits Earth, the Moon and Mars best.</dd>
+      <dt>+ example</dt><dd>Add another example of the same thing (or shift-click). More examples usually means better hits.</dd>
+      <dt>what matters</dt><dd>Paint the parts of your box that count; the rest is ignored.</dd>
+    </dl>
+    <h4>Options</h4>
+    <dl>
+      <dt>level</dt><dd>The resolution searched. "auto" is the one on screen, so zooming sets it. Leave it.</dd>
+      <dt>region</dt><dd>Where to look. "auto" starts around your click and spreads out to the whole dataset.</dd>
+      <dt>method</dt><dd>"patches" compares box by box. "tiles + tokens" runs whole tiles through the model and places hits more finely. Leave it unless curious.</dd>
+      <dt>model</dt><dd>What judges "similar". The default suits most images. "Shape only" compares outlines with no model at all. Changing it offers to search again.</dd>
+      <dt>compare</dt><dd>The whole box, or only the object at its centre (when the surroundings vary).</dd>
+      <dt>spacing</dt><dd>Keep hits away from your click, and away from each other, so they are not all neighbours.</dd>
+      <dt>examples</dt><dd>With several examples: a hit must look like their average ("mean"), or like any one of them.</dd>
+      <dt>allow</dt><dd>Also accept the thing turned (any rotation), bigger or smaller (any size), or with light and dark swapped. These apply at once to the search under way: no need to search again.</dd>
+    </dl>
+    <h4>Reading the results</h4>
+    <dl>
+      <dt>Where it has looked</dt><dd>A map of the dataset: what has been read so far, and how well each place matched.</dd>
+      <dt>match / why</dt><dd>Show which parts of each hit look like your box, and how its score came about.</dd>
+      <dt>best / nearest / farthest</dt><dd>The order of the hit list.</dd>
+      <dt>The chip, top right</dt><dd>Whether the model runs on your graphics card (fast) or processor (slow), and how fast.</dd>
+    </dl>
+  </div>
+</div>
 <main>
   <div id="stage">
     <canvas id="view"></canvas>
@@ -284,8 +332,8 @@
     <div class="sec">
       <div class="title">Search for</div>
       <div class="row">
-        <div class="seg" id="patchseg" title="The size of the box a click searches for, in pixels of the search level"><button>32</button><button>64</button><button>96</button><button>128</button></div>
-        <select id="patch" hidden><option>32</option><option selected>64</option><option>96</option><option>128</option></select>
+        <div class="seg" id="patchseg" title="The size of the box a click searches for, in pixels of the search level. Bigger numbers make a bigger box on screen"><button>32</button><button>64</button><button>96</button><button>128</button><button>192</button><button>256</button></div>
+        <select id="patch" hidden><option>32</option><option>64</option><option>96</option><option selected>128</option><option>192</option><option>256</option></select>
         <span id="psize"></span>
         <button id="drawbtn" title="Draw what you are looking for instead of clicking an example">draw</button>
       </div>

@@ -308,12 +308,14 @@ const searchLevel = () => {
 };
 levelSel.addEventListener("change", () => drawHover());
 const patchSel = $<HTMLSelectElement>("patch");
+let patchPicked = false;  // the box size was chosen by hand: a new dataset keeps it
 const patchSeg = $("patchseg");
 function showPatch() { for (const b of patchSeg.querySelectorAll("button")) b.classList.toggle("on", b.textContent === patchSel.value); }
 patchSeg.addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (!b) return;
   patchSel.value = b.textContent!;
+  patchPicked = true;
   showPatch();
   patchSel.dispatchEvent(new Event("change"));
 });
@@ -659,6 +661,9 @@ async function setSource(s: Source, v: Preset["view"], p: Preset | null, current
   zb.style.display = s.dims === 3 && !ngv ? "flex" : "none";
   if (s.dims === 3) { zIn.max = String(s.levels[0].shape[0] - 1); zIn.value = String(view.z); $("zval").textContent = zIn.value; }
   if (p?.patch) { patchSel.value = String(p.patch); showPatch(); }
+  // the default box: 128 px on a flat image (big enough to see and aim), 64 in a volume (a 128 px
+  // box there is twice the usual 64 px chunk each way, and its search finds little)
+  else if (!patchPicked) { patchSel.value = s.dims === 3 ? "64" : "128"; showPatch(); }
   fillLayers(ngv ? p?.layers ?? [] : []);
   fillLevels(s);
   const u = new URL(location.href);
@@ -964,7 +969,7 @@ function begin(c: Vec3, W: number, P: number, sketch?: Patch, text?: TextQuery) 
   warm();
   $("hint").classList.add("gone");
   const region = regionFor(W, P, c);
-  search = new Search(s, emb, c, { working: W, patch: P, region, maxCoarseVoxels: COARSE_BUDGET, scanFn: scanInWorkers, topN: 60,
+  search = new Search(s, emb, c, { working: W, patch: P, region, maxCoarseVoxels: COARSE_BUDGET, scanFn: scanInWorkers, topN: 60, preview: true,
                                    match: matchOptions(), method: meth.value as Method, spread: spread(), sketch, text,
                                    expand: $<HTMLSelectElement>("region").value === "auto", brush: brushW ?? undefined,
                                    roughPass: ({ "1": true, "0": false } as Record<string, boolean>)[params.get("rough") ?? ""],
@@ -1755,7 +1760,13 @@ function matchOptions(): MatchOptions {
            tones: $<HTMLInputElement>("inv").checked,
            combine: $<HTMLSelectElement>("combine").value as "mean" | "any" };
 }
-for (const id of ["focus", "rot", "scl", "adapt", "inv", "combine"]) $(id).addEventListener("change", () => search?.setMatch(matchOptions()));
+// they apply to the search under way (its hits are scored again, nothing is read twice): say so, or a tick looks like it did nothing
+for (const id of ["focus", "rot", "scl", "adapt", "inv", "combine"]) $(id).addEventListener("change", async (e) => {
+  if (!search) return;
+  await search.setMatch(matchOptions());
+  const el = e.target as HTMLInputElement, name = el.type === "checkbox" ? `${el.parentElement!.textContent!.trim()} ${el.checked ? "on" : "off"}` : "Changed";
+  if (search.spec === emb.spec) toast(`${name}: the hits so far are scored again and the search carries on with it. No need to search again.`);
+});
 function spread(): Spread { return { fromQuery: Number($<HTMLSelectElement>("far").value), between: Number($<HTMLSelectElement>("between").value) }; }
 for (const id of ["far", "between"]) $(id).addEventListener("change", () => search?.setSpread(spread()));
 let hitSort = "best";
@@ -1782,6 +1793,10 @@ function offerAgain() {
   $("again").hidden = !what.length;
   $("againwhat").textContent = what.join(", ");
 }
+// the optional guide: what each control does (index.html #guide)
+$("guidebtn").addEventListener("click", () => { $("guide").hidden = !$("guide").hidden; });
+$("guidex").addEventListener("click", () => { $("guide").hidden = true; });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("guide").hidden = true; });
 $("againyes").addEventListener("click", () => { $("again").hidden = true; again(); });
 $("againno").addEventListener("click", () => { $("again").hidden = true; });
 $("method").addEventListener("change", offerAgain);
